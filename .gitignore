@@ -1,0 +1,5 @@
+*.bak
+debug-*.mjs
+reports/
+.DS_Store
+Thumbs.db

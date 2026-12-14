@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="classic">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>极简反弹坦克 · 10 强 AI 竞技场</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <h1>极简反弹坦克 · AI 竞技场</h1>
+      <span class="sub-tag">Tank Trouble 物理引擎</span>
+    </div>
+
+    <div class="controls-bar">
+      <button id="btn-play-pause" class="btn btn-primary" title="开始或暂停当前对局 (空格)">开始观战</button>
+      <button id="btn-next-round" class="btn" title="重新生成地图开始下一局 (N)">下一局</button>
+
+      <div class="seg-group" title="调节播放倍速 (快捷键 1/2/3)">
+        <button class="seg-btn active" data-speed="1">1x</button>
+        <button class="seg-btn" data-speed="2">2x</button>
+        <button class="seg-btn" data-speed="4">4x</button>
+      </div>
+
+      <button id="btn-sim-20" class="btn btn-accent" title="后台无画面极速连打 20 局并累计积分">极速 20 局</button>
+      <button id="btn-sim-50" class="btn btn-accent" title="后台无画面极速连打 50 局并累计积分">极速 50 局</button>
+      <button id="btn-reload-bots" class="btn" title="热重载 bots/ 文件夹下的所有模型策略 (R)">重载 Bot</button>
+      <button id="btn-label-mode" class="btn" title="切换坦克头顶铭牌显示方式：精简 / 全名 / 隐藏">标签：精简</button>
+      <button id="btn-zen-mode" class="btn" title="切换纯净大屏观战模式 (快捷键 F)">纯净大屏</button>
+      <button id="btn-open-prompt" class="btn" title="查看并复制发给 10 个模型的参赛说明书">参赛 Prompt</button>
+      <button id="btn-theme" class="btn" title="切换白底极简 / 暗黑霓虹风格">暗黑霓虹</button>
+      <button id="btn-sound" class="btn" title="开关复古合成音效">音效：开</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <section class="stage-panel">
+      <div class="stage-bar">
+        <div class="hud-left" id="hud-status">
+          <span class="hud-pill" id="hud-round">第 1 局</span>
+          <span class="hud-pill" id="hud-time">0.0s</span>
+          <span class="hud-pill" id="hud-alive">存活 10/10</span>
+          <span class="hud-pill" id="hud-shrink-status">安全区稳定</span>
+          <span class="hud-pill focus-pill hidden" id="hud-focus-pill">
+            <span id="hud-focus-name">聚焦中</span>
+            <button id="btn-clear-focus" class="pill-close" title="取消聚焦 (Esc)">×</button>
+          </span>
+        </div>
+
+        <div class="kill-feed" id="kill-feed">
+          <span class="kill-placeholder">点击画布坦克或右侧 🎯 可聚焦追踪</span>
+        </div>
+      </div>
+
+      <div class="canvas-wrapper" id="canvas-wrapper">
+        <canvas id="arena-canvas"></canvas>
+
+        <div class="intro-overlay hidden" id="intro-overlay">
+          <div class="intro-badge" id="intro-badge">READY</div>
+          <div class="intro-sub">确认出生位置，即将开火</div>
+        </div>
+
+        <div class="winner-banner hidden" id="winner-banner">
+          <div class="winner-badge" id="winner-badge">本局胜者</div>
+          <div class="winner-name" id="winner-name">—</div>
+          <div class="winner-meta" id="winner-meta">—</div>
+          <div class="winner-countdown hidden" id="winner-countdown"></div>
+          <div class="winner-actions">
+            <button id="btn-banner-next" class="btn btn-primary">立即下一局</button>
+            <button id="btn-banner-stay" class="btn">停在本局</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <aside class="sidebar">
+      <div class="tabs">
+        <button class="tab-btn active" data-tab="roster">阵容与排行</button>
+        <button class="tab-btn" data-tab="settings">赛场与战报</button>
+      </div>
+
+      <div class="tab-panel active" id="tab-roster">
+        <div class="panel-section">
+          <div class="section-header">
+            <h2>参赛阵容 (<span id="selected-count">10</span>/<span id="total-count">10</span>)</h2>
+            <div class="mini-actions">
+              <button id="btn-select-all" class="btn-link">全选</button>
+              <button id="btn-select-random4" class="btn-link">随机4人</button>
+              <button id="btn-select-none" class="btn-link">清空</button>
+            </div>
+          </div>
+          <div class="roster-list" id="roster-list"></div>
+        </div>
+
+        <div class="panel-section standings-section">
+          <div class="section-header">
+            <h2>总积分榜</h2>
+            <button id="btn-reset-stats" class="btn-link danger">重置战绩</button>
+          </div>
+          <div class="table-wrap">
+            <table class="standings-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>选手</th>
+                  <th>胜/局</th>
+                  <th>杀/自</th>
+                  <th>积分</th>
+                  <th>耗时</th>
+                </tr>
+              </thead>
+              <tbody id="standings-body"></tbody>
+            </table>
+          </div>
+          <p class="scoring-note">
+            计分：第1名 +10、第2名 +6、第3名 +4、第4名 +2、前半区 +1；击杀 +2；自杀 -1
+          </p>
+        </div>
+      </div>
+
+      <div class="tab-panel" id="tab-settings">
+        <div class="panel-section">
+          <h2>赛场规则设置</h2>
+          <div class="form-grid">
+            <label class="form-row">
+              <span>地图类型</span>
+              <select id="opt-map-type">
+                <option value="maze" selected>经典迷宫（多反弹走廊）</option>
+                <option value="open">开阔掩体（远距离对射）</option>
+              </select>
+            </label>
+
+            <label class="form-row">
+              <span>迷宫尺寸</span>
+              <select id="opt-size-mode">
+                <option value="auto" selected>自动适配参战人数</option>
+                <option value="small">紧凑 (7×5)</option>
+                <option value="medium">标准 (9×6)</option>
+                <option value="large">宽阔 (11×7)</option>
+              </select>
+            </label>
+
+            <label class="form-row">
+              <span>炮弹最大反弹次数</span>
+              <select id="opt-max-bounces">
+                <option value="8">8 次</option>
+                <option value="12" selected>12 次（标准）</option>
+                <option value="18">18 次（弹幕狂欢）</option>
+              </select>
+            </label>
+
+            <label class="form-row checkbox-row">
+              <span>开启残局缩圈（35秒后收缩）</span>
+              <input type="checkbox" id="opt-enable-shrink" checked />
+            </label>
+
+            <label class="form-row checkbox-row">
+              <span>每局结束自动开下一局</span>
+              <input type="checkbox" id="opt-auto-next" checked />
+            </label>
+
+            <label class="form-row checkbox-row">
+              <span>开局 1.5 秒出生位置提示</span>
+              <input type="checkbox" id="opt-spawn-preview" checked />
+            </label>
+          </div>
+        </div>
+
+        <div class="panel-section">
+          <h2>赛后复盘战报</h2>
+          <p class="help-text">
+            可先跑 20~50 局，再导出战报发回给各个大模型，让它们针对“被谁偷袭 / 频繁自杀 / 命中率低”自行迭代升级策略代码。
+          </p>
+          <div class="report-actions">
+            <button id="btn-save-report" class="btn btn-primary">导出并保存战报 (.md)</button>
+            <button id="btn-copy-report" class="btn">复制战报给模型复盘</button>
+          </div>
+          <pre class="report-preview" id="report-preview">完成至少 1 局比赛后，此处将显示详细战报摘要。</pre>
+        </div>
+      </div>
+
+      <div class="shortcut-bar">
+        空格:暂停 · N:下一局 · 1/2/3:倍速 · F:纯净大屏 · 点坦克:聚焦
+      </div>
+    </aside>
+  </main>
+
+  <div class="modal hidden" id="prompt-modal">
+    <div class="modal-backdrop" id="prompt-backdrop"></div>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>参赛模型通用 Prompt（PROMPT.md）</h3>
+        <div class="modal-actions">
+          <button id="btn-copy-prompt" class="btn btn-primary">一键复制全文</button>
+          <button id="btn-close-prompt" class="btn">关闭</button>
+        </div>
+      </div>
+      <pre class="modal-body" id="prompt-content">加载中...</pre>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
