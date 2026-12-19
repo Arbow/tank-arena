@@ -3,18 +3,22 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>极简反弹坦克 · 10 强 AI 竞技场</title>
+  <link rel="icon" href="data:,">
+  <title>草原装甲战 · Tank Arena</title>
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">
-      <span class="brand-dot"></span>
-      <h1>极简反弹坦克 · AI 竞技场</h1>
-      <span class="sub-tag">Tank Trouble 物理引擎</span>
+    <div class="brand plate"><canvas id="badge" width="96" height="80"></canvas>
+      <div><h1>草原装甲战</h1><small>TANK ARENA</small></div>
     </div>
-
-    <div class="controls-bar">
+    <div class="tools plate">
+      <button class="btn" id="panel">☰　指挥部</button>
+      <button id="btn-sound" class="btn" title="开关复古合成音效">音效：开</button>
+      <button id="btn-zen-mode" class="btn" title="切换纯净大屏观战模式 (快捷键 F)">纯净大屏</button>
+    </div>
+  </header>
+  <div class="controls-bar plate">
       <button id="btn-play-pause" class="btn btn-primary" title="开始或暂停当前对局 (空格)">开始观战</button>
       <button id="btn-next-round" class="btn" title="重新生成地图开始下一局 (N)">下一局</button>
 
@@ -24,21 +28,13 @@
         <button class="seg-btn" data-speed="4">4x</button>
       </div>
 
-      <button id="btn-sim-20" class="btn btn-accent" title="后台无画面极速连打 20 局并累计积分">极速 20 局</button>
-      <button id="btn-sim-50" class="btn btn-accent" title="后台无画面极速连打 50 局并累计积分">极速 50 局</button>
-      <button id="btn-reload-bots" class="btn" title="热重载 bots/ 文件夹下的所有模型策略 (R)">重载 Bot</button>
-      <button id="btn-label-mode" class="btn" title="切换坦克头顶铭牌显示方式：精简 / 全名 / 隐藏">标签：精简</button>
-      <button id="btn-zen-mode" class="btn" title="切换纯净大屏观战模式 (快捷键 F)">纯净大屏</button>
-      <button id="btn-open-prompt" class="btn" title="查看并复制发给 10 个模型的参赛说明书">参赛 Prompt</button>
-      <button id="btn-theme" class="btn" title="切换白底极简 / 暗黑霓虹风格">暗黑霓虹</button>
-      <button id="btn-sound" class="btn" title="开关复古合成音效">音效：开</button>
-    </div>
-  </header>
-
+    <button class="btn" id="view">全场视角</button>
+  </div>
+  <canvas id="radar" class="plate" width="320" height="204" title="点击小地图切换跟拍目标"></canvas>
   <main class="workspace">
     <section class="stage-panel">
       <div class="stage-bar">
-        <div class="hud-left" id="hud-status">
+        <div class="hud-left plate" id="hud-status">
           <span class="hud-pill" id="hud-round">第 1 局</span>
           <span class="hud-pill" id="hud-time">0.0s</span>
           <span class="hud-pill" id="hud-alive">存活 10/10</span>
@@ -75,7 +71,14 @@
       </div>
     </section>
 
-    <aside class="sidebar">
+    <aside class="sidebar plate">
+      <div class="commands">      <button id="btn-sim-20" class="btn btn-accent" title="后台无画面极速连打 20 局并累计积分">极速 20 局</button>
+      <button id="btn-sim-50" class="btn btn-accent" title="后台无画面极速连打 50 局并累计积分">极速 50 局</button>
+      <button id="btn-reload-bots" class="btn" title="热重载 bots/ 文件夹下的所有模型策略 (R)">重载 Bot</button>
+      <button id="btn-label-mode" class="btn" title="切换坦克头顶铭牌显示方式：精简 / 全名 / 隐藏">标签：精简</button>
+      <button id="btn-open-prompt" class="btn" title="查看并复制发给 10 个模型的参赛说明书">参赛 Prompt</button>
+      <button id="btn-theme" class="btn" title="切换白底极简 / 夜战模式风格">夜战模式</button>
+      </div>
       <div class="tabs">
         <button class="tab-btn active" data-tab="roster">阵容与排行</button>
         <button class="tab-btn" data-tab="settings">赛场与战报</button>

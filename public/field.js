@@ -1,0 +1,340 @@
+import {drawEffects} from './effects.js';
+// Coordinates remain in engine units. Height is measured along screen -Y.
+const pitch = .72;
+const art = {};
+const parts = new Map();
+const view = document.querySelector('#view');
+const radar = document.querySelector('#radar').getContext('2d');
+const clamp = (v, low, high) => Math.max(low, Math.min(v,high));
+
+function surface(w,h) {
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  return canvas.getContext('2d');
+}
+
+// The top and bottom rows of tank.png have different centres of rotation.
+function slice(color, turret, shade) {
+  const c = surface(turret ? 160 : 144, turret ? 64 : 96);
+  c.imageSmoothingQuality="high";
+  const {width:w, height:h} = c.canvas;
+  if (turret) c.drawImage(art.tank,111,797,1034,410,0,0,w,h);
+  else c.drawImage(art.tank,26,62,1180,626,0,0,w,h);
+  c.fillStyle = color;
+  c.fillRect(0,0,1,1);
+  const im = c.getImageData(0,0,w,h);
+  const d = im.data;
+  const rgb = d.slice(0,3);
+  d[3] = 0;
+  for (let i=4;i<d.length;i+=4) {
+    const [r,g,b] = [d[i],d[i+1],d[i+2]];
+    if (b > r+32 && b > g+25) {
+      const light = b/232;
+      for (let k=0;k<3;k++) d[i+k] = rgb[k]*light + r*.45;
+    }
+    for (let k=0;k<3;k++) d[i+k] *= shade;
+    d[i+3] = d[i+3]>120 ? 255 : 0;
+  }
+  c.putImageData(im,0,0);
+  return c.canvas;
+}
+
+function sprite(t, heading=t.angle) {
+  if (!parts.has(t.color)) {
+    const hull = [0,.48,.83,1.18].map(s=>slice(t.color,false,s));
+    const gun = [0,.57,.85,1.18].map(s=>slice(t.color,true,s));
+    parts.set(t.color,{hull,gun,frames:new Map()});
+  }
+  const {hull,gun,frames} = parts.get(t.color);
+  const step = Math.PI/72;
+  const hullAngle = Math.round(heading/step)*step;
+  const key = hullAngle + '/' + t.angle;
+  if (frames.has(key)) return frames.get(key);
+  const c = surface(288,256);
+  c.scale(2,2);
+  c.imageSmoothingEnabled = false;
+  function layer(img,z,x=0,y=0,size=1,bodyOnly=false) {
+    c.save();
+    c.translate(72+x*2,80+y*2-z);
+    c.scale(size,pitch*size);
+    c.rotate(img.width===144 ? hullAngle : t.angle);
+    if (img.width===144) c.drawImage(img,-36,-24,72,48);
+    else {
+      c.drawImage(img,0,0,80,64,-22,-16,40,32);
+      // Keep the muzzle at the engine's 22-unit spawn radius.
+      if (!bodyOnly) c.drawImage(img,80,0,80,64,18,-16,44/size-18,32);
+    }
+    c.restore();
+  }
+  // Project both silhouettes onto grass, then build tread, deck and turret.
+  c.globalAlpha=.48;
+  layer(hull[0],0,3,5,1.05);
+  layer(gun[0],0,5,7,.91);
+  c.globalAlpha=1;
+  for(let z=0;z<11;z+=.5) layer(hull[z<2?0:z<7?1:2],z,0,0,z<4?.94:1);
+  // Project the road wheels onto the visible vertical flank of the hull.
+  const cs=Math.cos(hullAngle),sn=Math.sin(hullAngle);
+  if(Math.abs(cs)>.06) {
+    const side=Math.sign(cs)*23;
+    c.save();
+    c.translate(72-sn*side,80+cs*side*pitch-10);
+    c.transform(cs,sn*pitch,0,1,0,0);
+    c.imageSmoothingEnabled=true;
+    c.drawImage(art.tread,0,134,2172,441,-32,0,64,11);
+    c.restore();
+  }
+  layer(hull[3],11);
+  c.globalAlpha=.58;
+  layer(gun[0],11,1,1,.91,true);
+  c.globalAlpha=1;
+  for(let z=11.5;z<18;z+=.5) layer(gun[z<13?0:z<16?1:2],z,0,0,.91,z<16.5);
+  layer(gun[3],18,0,0,.91);
+  // Retain about 3 MiB of recently used angles per team.
+  if(frames.size>=10) frames.delete(frames.keys().next().value);
+  frames.set(key,c.canvas);
+  return c.canvas;
+}
+
+function buildWalls(arena) {
+  const c = surface((arena.width+60)*3,(arena.height+60)*3);
+  c.scale(3,3);
+  c.translate(30,30);
+  const walls = arena.walls;
+  const path = new Path2D();
+  for (const w of walls) {
+    path.moveTo(w.x1,w.y1);
+    path.lineTo(w.x2,w.y2);
+  }
+  c.lineCap='square';
+  for (const [x,y,width,shade] of [[4,5,17,'#08233044'],[3,4,13,'#10232988'],[0,0,11,'#202420']]) {
+    c.save();
+    c.translate(x,y);
+    c.lineWidth=width;
+    c.strokeStyle=shade;
+    c.stroke(path);
+    c.restore();
+  }
+  // Bake static masonry once. Top slices meet over the vertical end caps.
+  for (const top of [false,true]) {
+    for (const {x1,y1,x2,y2} of walls) {
+      const vertical=x1===x2;
+      const length=Math.abs(x2-x1)+Math.abs(y2-y1)+10;
+      c.save();
+      c.translate(Math.min(x1,x2),Math.min(y1,y2)-11);
+      if(vertical && !top) {
+        c.drawImage(art.wall,0,265,180,459,-5,length-5,10,11);
+      } else {
+        if(vertical) c.rotate(Math.PI/2);
+        const count=Math.ceil(length/137);
+        for(let i=0;i<count;i++){
+          const span=length/count;
+          c.drawImage(art.wall,0,top?0:265,2172,top?265:459,
+            i*span-5,top?-5:5,span+.2,top?10:11);
+        }
+      }
+      c.restore();
+    }
+  }
+  return c.canvas;
+}
+
+function camera(field,engine,focus,w,h) {
+  const {arena,tanks}=engine;
+  const fresh = field.arena!==arena;
+  const live=tanks.filter(t=>t.alive);
+  const target=live.find(t=>t.id===focus) || live.find(t=>t.id===field.target);
+  if(fresh || !target) {
+    if(fresh) {
+      field.walls=buildWalls(arena);
+      field.arena=arena;
+      field.marks=[];
+      field.last=new Map();
+      field.headings=new Map();
+    }
+    // Prefer a group of opponents at spawn over empty corners of the map.
+    const score=t=>live.reduce((s,u)=>s+Math.exp(-Math.hypot(t.x-u.x,t.y-u.y)/145),0);
+    field.target=live.sort((a,b)=>score(b)-score(a))[0]?.id;
+  }
+  const follow=live.find(t=>t.id===focus) || live.find(t=>t.id===field.target);
+  const fit=Math.min((w-42)/arena.width,Math.max(120,h-215)/(arena.height*pitch));
+  const zoom=field.overview?fit:Math.max(fit,Math.min(4.5,Math.max(2.6,w/375)));
+  const sx=zoom,sy=zoom*pitch;
+  const centre=(v,dim,half)=>half>=dim/2?dim/2:clamp(v,half,dim-half);
+  // Frame the nearest duel unless the viewer picked a specific tank.
+  const distance=t=>Math.hypot((follow.x-t.x)/w,(follow.y-t.y)*pitch/h);
+  const rival=follow && !focus && live.filter(t=>t!==follow).sort((a,b)=>distance(a)-distance(b))[0];
+  const weight=rival ? .5*clamp((.85-distance(rival)*zoom)*4,0,1) : 0;
+  const fx=follow ? follow.x+weight*((rival?.x??follow.x)-follow.x) : field.x;
+  const fy=follow ? follow.y+weight*((rival?.y??follow.y)-follow.y) : field.y;
+  const tx=field.overview?arena.width/2:centre(fx,arena.width,w/sx/2-46);
+  const ty=field.overview?arena.height/2:centre(fy,arena.height,h/sy/2-68);
+  const snap=fresh || field.scale!==zoom;
+  field.x=snap?tx:field.x+(tx-field.x)*.14;
+  field.y=snap?ty:field.y+(ty-field.y)*.14;
+  field.scale=sx;
+  field.sy=sy;
+  view.textContent=field.overview?'近景跟拍':'全场视角';
+}
+
+function map(field, engine) {
+  const {arena,tanks}=engine;
+  const c=radar;
+  c.setTransform(320/arena.width,0,0,204/arena.height,0,0);
+  c.fillStyle='#243731';
+  c.fillRect(0,0,arena.width,arena.height);
+  c.strokeStyle='#849572';
+  c.lineWidth=6;
+  c.beginPath();
+  for(const w of arena.walls) {
+    c.moveTo(w.x1,w.y1);
+    c.lineTo(w.x2,w.y2);
+  }
+  c.stroke();
+  const {width,height}=document.querySelector('#arena-canvas');
+  const w=width/field.scale,h=height/field.sy;
+  c.fillStyle='#ffffbb22';
+  c.fillRect(field.x-w/2,field.y-h/2,w,h);
+  c.strokeStyle='#ffedbe';
+  c.strokeRect(field.x-w/2,field.y-h/2,w,h);
+  for(const t of tanks) if(t.alive) {
+    c.fillStyle='#fffbde';
+    c.fillRect(t.x-17,t.y-17,34,34);
+    c.fillStyle=t.color;
+    c.fillRect(t.x-12,t.y-12,24,24);
+  }
+}
+
+export const field = {
+  overview:false,
+  async load() {
+    await Promise.all(['grass','tank','wall','tread'].map(async name=>{
+      const img=new Image();
+      img.src='/art/'+name+'.png';
+      await img.decode();
+      art[name]=img;
+    }));
+    const tile=surface(1110,1110);
+    tile.drawImage(art.grass,0,0,1110,1110);
+    tile.fillStyle='#06476135';
+    tile.fillRect(0,0,1110,1110);
+    // Dappled shade in world space, continuous across the tile seams.
+    const light=tile.getImageData(0,0,1110,1110);
+    const data=light.data;
+    const wave=2*Math.PI/1110;
+    for(let y=0;y<1110;y++) for(let x=0;x<1110;x++) {
+      const u=x*wave,v=y*wave;
+      const i=(y*1110+x)*4;
+      const noise=Math.sin(2*u+v+Math.sin(4*v))+.8*Math.cos(3*v-u)+.4*Math.sin(6*u-4*v);
+      const sun=clamp(noise*.43,-.65,.52);
+      data[i]*=1+sun*.88;
+      data[i+1]*=.97+sun*.51;
+      data[i+2]+=12+Math.abs(sun)*22;
+    }
+    tile.putImageData(light,0,0);
+    this.grass=tile.createPattern(tile.canvas,'repeat');
+    this.grass.setTransform(new DOMMatrix().scale(1/3));
+    const badge=document.querySelector('#badge').getContext('2d');
+    badge.drawImage(sprite({angle:-.35,color:'#ffb82e'}),-4,-3,112,98);
+  },
+  draw(c,state) {
+    const {engine,focusedBotId}=state;
+    const {width:w,height:h}=c.canvas;
+    camera(this,engine,focusedBotId,w,h);
+    const {scale:s,sy,x,y,arena}=this;
+    c.save();
+    c.imageSmoothingEnabled=true;
+    c.translate(Math.round(w/2-x*s),Math.round(h/2-y*sy));
+    c.scale(s,sy);
+    const left=x-w/s/2-2,top=y-h/sy/2-2;
+    c.fillStyle=this.grass;
+    c.fillRect(left,top,w/s+4,h/sy+4);
+    c.fillStyle='#091c28a0';
+    c.beginPath();
+    c.rect(left,top,w/s+4,h/sy+4);
+    c.rect(0,0,arena.width,arena.height);
+    c.fill('evenodd');
+    // Parallel tracks persist briefly in the grass.
+    for(const t of engine.tanks) if(t.alive) {
+      // Only the chassis follows displacement. The gun uses the exact
+      // engine angle, including while stopped or turning in place.
+      const prev=this.headings.get(t.id);
+      let a=prev?.a ?? t.angle;
+      if(prev && engine.time>prev.time) {
+        const dx=t.x-prev.x,dy=t.y-prev.y;
+        if(Math.hypot(dx,dy)>.1) {
+          const diff=Math.atan2(dy,dx)-a;
+          // Pick the nearer track direction so reversing doesn't flip the hull.
+          const turn=Math.atan2(Math.sin(2*diff),Math.cos(2*diff))/2;
+          a+=turn*(1-Math.exp(-7*(engine.time-prev.time)));
+        }
+      }
+      this.headings.set(t.id,{x:t.x,y:t.y,a,time:engine.time});
+      const last=this.last.get(t.id);
+      if(!last || Math.hypot(t.x-last.x,t.y-last.y)>4) {
+        const mark={x:t.x,y:t.y,a,time:engine.time};
+        this.last.set(t.id,mark);
+        this.marks.push(mark);
+      }
+    }
+    while(this.marks[0]?.time<engine.time-3) this.marks.shift();
+    c.fillStyle='#382d14';
+    for(const m of this.marks) {
+      c.save();
+      c.globalAlpha=.26*(1-(engine.time-m.time)/3);
+      c.translate(m.x,m.y);
+      c.rotate(m.a);
+      c.fillRect(-3,-11,5,4);
+      c.fillRect(-3,7,5,4);
+      c.restore();
+    }
+    for(const t of state.wrecks) {
+      const burn=c.createRadialGradient(t.x,t.y,3,t.x,t.y,27);
+      burn.addColorStop(0,'#1b1716e0');
+      burn.addColorStop(1,'#2e210d00');
+      c.fillStyle=burn;
+      c.fillRect(t.x-27,t.y-27,54,54);
+    }
+    c.drawImage(this.walls,-30,-30,arena.width+60,arena.height+60);
+    if(state.theme==='neon') {
+      c.fillStyle='#12254ca6';
+      c.fillRect(left,top,w/s+4,h/sy+4);
+    }
+    radar.canvas.hidden=this.overview;
+    if(!this.overview) map(this,engine);
+  },
+  units(c,state,label) {
+    const {engine,focusedBotId}=state;
+    const live=engine.tanks.filter(t=>t.alive).sort((a,b)=>a.y-b.y);
+    for(const t of live) {
+      if(t.id===focusedBotId || t.outsideTimer>0) {
+        c.strokeStyle=t.outsideTimer>0?'#ff5836':'#ffef95';
+        c.lineWidth=1.2;
+        c.beginPath();
+        c.arc(t.x,t.y,23,0,Math.PI*2);
+        c.stroke();
+      }
+      if(Math.abs(t.x-this.x)>c.canvas.width/(2*this.scale)+40 || Math.abs(t.y-this.y)>c.canvas.height/(2*this.sy)+60) continue;
+      c.drawImage(sprite(t,this.headings.get(t.id).a),t.x-36,t.y-40/pitch,72,64/pitch);
+    }
+    c.scale(1,1/pitch);
+    drawEffects(c,state);
+    const size=clamp(this.scale*4.5,11,16);
+    c.scale(1/this.scale,1/this.scale);
+    c.font='bold '+size+'px monospace';
+    c.textBaseline='middle';
+    c.textAlign='center';
+    for(const t of live) {
+      const name=label(t.name,state.labelMode,focusedBotId===t.id);
+      if(!name) continue;
+      const x=Math.round(t.x*this.scale),y=Math.round(t.y*this.sy-22*this.scale-size);
+      const w=Math.ceil(c.measureText(name).width/2)+10;
+      c.fillStyle='#101b21dd';
+      c.fillRect(x-w,y-size/2-5,w*2,size+10);
+      c.fillStyle=t.color;
+      c.fillRect(x-w,y-size/2-5,5,size+10);
+      c.fillStyle='#fffce2';
+      c.fillText(name,x+2,y+1);
+    }
+  }
+};

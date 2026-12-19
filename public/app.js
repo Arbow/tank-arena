@@ -1,3 +1,5 @@
+import {burst, updateEffects} from './effects.js';
+import { field } from './field.js';
 import { TankArenaEngine, GAME_CONSTANTS } from '/engine.mjs';
 import { createSafeBotRunner } from '/bot-runner.mjs';
 
@@ -257,6 +259,7 @@ function getSelectedBots() {
 
 function setFocus(botId) {
   state.focusedBotId = botId || null;
+  if (botId) field.overview = false;
   if (state.focusedBotId) {
     const bot = state.bots.find((b) => b.id === state.focusedBotId);
     el.hudFocusName.textContent = `聚焦：${bot ? bot.name : state.focusedBotId}`;
@@ -465,23 +468,6 @@ function pushKillFeed(ev) {
   }
 }
 
-function spawnParticles(x, y, color, count = 10, speed = 130) {
-  for (let i = 0; i < count; i++) {
-    const a = Math.random() * Math.PI * 2;
-    const sp = speed * (0.35 + Math.random() * 0.75);
-    state.particles.push({
-      x,
-      y,
-      vx: Math.cos(a) * sp,
-      vy: Math.sin(a) * sp,
-      life: 0.35 + Math.random() * 0.25,
-      maxLife: 0.6,
-      size: 2 + Math.random() * 2.5,
-      color,
-    });
-  }
-}
-
 function cancelAutoNext() {
   clearTimeout(state.autoNextTimer);
   clearInterval(state.autoNextCountdownInterval);
@@ -536,7 +522,7 @@ function updatePlayButton() {
     el.btnPlayPause.textContent = state.running ? '暂停' : '开始观战';
     return;
   }
-  el.btnPlayPause.textContent = state.running ? '暂停' : '继续观战';
+  el.btnPlayPause.textContent = state.running ? 'Ⅱ　暂停' : state.engine.time ? '▶︎　继续观战' : '▶︎　开始观战';
 }
 
 function handleEvents(events) {
@@ -544,25 +530,15 @@ function handleEvents(events) {
   for (const ev of events) {
     if (ev.type === 'fire') {
       sfx.fire();
-      spawnParticles(ev.x, ev.y, '#f59e0b', 4, 70);
-      state.muzzleFlashes.push({ x: ev.x, y: ev.y, life: 0.12, maxLife: 0.12 });
+      burst(state, ev);
     } else if (ev.type === 'bounce') {
       sfx.bounce();
-      spawnParticles(ev.x, ev.y, '#fbbf24', 6, 110);
+      burst(state, ev);
     } else if (ev.type === 'kill' || ev.type === 'shrink_kill') {
       sfx.kill();
       someoneDied = true;
       state.wrecks.push({ x: ev.x, y: ev.y, color: ev.victimColor || '#ef4444' });
-      spawnParticles(ev.x, ev.y, ev.victimColor || '#ef4444', 24, 180);
-      state.shockwaves.push({
-        x: ev.x,
-        y: ev.y,
-        r: 8,
-        maxR: 48,
-        life: 0.4,
-        maxLife: 0.4,
-        color: ev.victimColor || '#ef4444',
-      });
+      burst(state, ev);
       pushKillFeed(ev);
     } else if (ev.type === 'match_end') {
       const summary = state.engine.getSummary();
@@ -587,6 +563,7 @@ function handleEvents(events) {
     }
   }
   if (someoneDied && !state.engine.finished) {
+    if (state.focusedBotId && !state.engine.tanks.some(t=>t.id===state.focusedBotId && t.alive)) setFocus(null);
     renderRoster();
   }
 }
@@ -609,42 +586,9 @@ function showWinnerBanner(summary) {
 
 function resizeCanvas() {
   if (!state.engine) return;
-  const arena = state.engine.arena;
-  const rect = el.canvasWrapper.getBoundingClientRect();
-  const pad = 16;
-  const availW = Math.max(200, rect.width - pad);
-  const availH = Math.max(200, rect.height - pad);
-  const scale = Math.min(availW / arena.width, availH / arena.height);
-  const cssW = Math.floor(arena.width * scale);
-  const cssH = Math.floor(arena.height * scale);
-  const dpr = window.devicePixelRatio || 1;
-
-  el.canvas.style.width = `${cssW}px`;
-  el.canvas.style.height = `${cssH}px`;
-  el.canvas.width = Math.floor(cssW * dpr);
-  el.canvas.height = Math.floor(cssH * dpr);
-}
-
-function updateEffects(dt) {
-  state.particles = state.particles.filter((p) => {
-    p.life -= dt;
-    p.x += p.vx * dt;
-    p.y += p.vy * dt;
-    p.vx *= 0.94;
-    p.vy *= 0.94;
-    return p.life > 0;
-  });
-
-  state.shockwaves = state.shockwaves.filter((s) => {
-    s.life -= dt;
-    s.r = s.maxR * (1 - s.life / s.maxLife);
-    return s.life > 0;
-  });
-
-  state.muzzleFlashes = state.muzzleFlashes.filter((f) => {
-    f.life -= dt;
-    return f.life > 0;
-  });
+  const {width, height} = el.canvasWrapper.getBoundingClientRect();
+  el.canvas.width = Math.round(width);
+  el.canvas.height = Math.round(height);
 }
 
 function renderFrame() {
@@ -652,58 +596,7 @@ function renderFrame() {
   if (!engine) return;
 
   const arena = engine.arena;
-  const styles = getComputedStyle(document.documentElement);
-  const bgColor = styles.getPropertyValue('--arena-bg').trim();
-  const gridColor = styles.getPropertyValue('--arena-grid').trim();
-  const wallColor = styles.getPropertyValue('--wall-color').trim();
-  const textColor = styles.getPropertyValue('--text').trim();
-  const isNeon = state.theme === 'neon';
-  const hasFocus = Boolean(state.focusedBotId);
-
-  const scaleX = el.canvas.width / arena.width;
-  const scaleY = el.canvas.height / arena.height;
-
-  ctx.save();
-  ctx.scale(scaleX, scaleY);
-
-  // 背景与参考网格
-  ctx.fillStyle = bgColor;
-  ctx.fillRect(0, 0, arena.width, arena.height);
-
-  ctx.strokeStyle = gridColor;
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  for (let x = arena.cellSize; x < arena.width; x += arena.cellSize) {
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, arena.height);
-  }
-  for (let y = arena.cellSize; y < arena.height; y += arena.cellSize) {
-    ctx.moveTo(0, y);
-    ctx.lineTo(arena.width, y);
-  }
-  ctx.stroke();
-
-  // 阵亡残骸焦痕（地面底图，不遮挡活体）
-  for (const w of state.wrecks) {
-    ctx.save();
-    ctx.translate(w.x, w.y);
-    ctx.fillStyle = isNeon ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.08)';
-    ctx.beginPath();
-    ctx.arc(0, 0, 12, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.strokeStyle = w.color;
-    ctx.globalAlpha = 0.38;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(-6, -6);
-    ctx.lineTo(6, 6);
-    ctx.moveTo(6, -6);
-    ctx.lineTo(-6, 6);
-    ctx.stroke();
-    ctx.restore();
-  }
-
+  field.draw(ctx, state);
   // 缩圈毒圈危险区渲染
   const shrinkActive = engine.options.enableShrink && engine.time >= GAME_CONSTANTS.SHRINK_START_TIME;
   if (shrinkActive) {
@@ -723,215 +616,7 @@ function renderFrame() {
     ctx.restore();
   }
 
-  // 迷宫墙体
-  ctx.save();
-  ctx.strokeStyle = wallColor;
-  ctx.lineWidth = GAME_CONSTANTS.WALL_HALF_THICKNESS * 2;
-  ctx.lineCap = 'round';
-  if (isNeon) {
-    ctx.shadowColor = wallColor;
-    ctx.shadowBlur = 8;
-  }
-  ctx.beginPath();
-  for (const w of arena.walls) {
-    ctx.moveTo(w.x1, w.y1);
-    ctx.lineTo(w.x2, w.y2);
-  }
-  ctx.stroke();
-  ctx.restore();
-
-  // 炮弹拖尾与弹体
-  for (const b of engine.bullets) {
-    const isFocusedBullet = hasFocus && b.ownerId === state.focusedBotId;
-    const isBounced = b.bounces >= 1;
-    const bulletAlpha = hasFocus && !isFocusedBullet ? 0.55 : 1;
-
-    if (b.trail && b.trail.length > 1) {
-      for (let i = 1; i < b.trail.length; i++) {
-        const segRatio = i / (b.trail.length - 1);
-        ctx.save();
-        ctx.strokeStyle = b.color || '#f59e0b';
-        ctx.lineWidth = (isBounced ? 3.0 : 2.2) * (0.4 + 0.6 * segRatio);
-        ctx.globalAlpha = segRatio * (isBounced ? 0.55 : 0.36) * bulletAlpha;
-        ctx.beginPath();
-        ctx.moveTo(b.trail[i - 1].x, b.trail[i - 1].y);
-        ctx.lineTo(b.trail[i].x, b.trail[i].y);
-        ctx.stroke();
-        ctx.restore();
-      }
-    }
-
-    ctx.save();
-    ctx.globalAlpha = bulletAlpha;
-    if (isBounced) {
-      ctx.strokeStyle = isNeon ? '#fde047' : '#f59e0b';
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.arc(b.x, b.y, GAME_CONSTANTS.BULLET_RADIUS + 2.8, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-
-    ctx.fillStyle = isNeon ? '#ffffff' : '#111827';
-    if (isNeon || isFocusedBullet) {
-      ctx.shadowColor = b.color || '#38bdf8';
-      ctx.shadowBlur = isFocusedBullet ? 14 : 9;
-    }
-    ctx.beginPath();
-    ctx.arc(b.x, b.y, GAME_CONSTANTS.BULLET_RADIUS, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.strokeStyle = b.color || '#f59e0b';
-    ctx.lineWidth = isFocusedBullet ? 2.6 : 2;
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  // 开火炮口闪光
-  for (const f of state.muzzleFlashes) {
-    ctx.save();
-    ctx.globalAlpha = f.life / f.maxLife;
-    ctx.strokeStyle = '#fbbf24';
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.arc(f.x, f.y, 7 + (1 - f.life / f.maxLife) * 6, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  // 坦克渲染
-  const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.009);
-  const introProgress = state.introRemaining > 0 ? 1 - state.introRemaining / state.introTotal : 0;
-
-  for (const tank of engine.tanks) {
-    if (!tank.alive) continue;
-    const isFocused = hasFocus && state.focusedBotId === tank.id;
-
-    ctx.save();
-    ctx.translate(tank.x, tank.y);
-    if (hasFocus && !isFocused) {
-      ctx.globalAlpha = 0.62;
-    }
-
-    // 开局出生提示波纹圈
-    if (state.introRemaining > 0) {
-      const ringR = GAME_CONSTANTS.TANK_RADIUS + 8 + ((introProgress * 2.2) % 1) * 18;
-      ctx.save();
-      ctx.strokeStyle = tank.color;
-      ctx.lineWidth = 2;
-      ctx.globalAlpha = 0.85 * (1 - ((introProgress * 2.2) % 1));
-      ctx.beginPath();
-      ctx.arc(0, 0, ringR, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    // 聚焦呼吸瞄准外圈
-    if (isFocused) {
-      ctx.save();
-      ctx.strokeStyle = tank.color;
-      ctx.lineWidth = 2.5;
-      ctx.setLineDash([5, 4]);
-      ctx.beginPath();
-      ctx.arc(0, 0, GAME_CONSTANTS.TANK_RADIUS + 8 + pulse * 3, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    // 圈外警告脉冲环
-    if (tank.outsideTimer > 0) {
-      ctx.save();
-      ctx.strokeStyle = '#ef4444';
-      ctx.lineWidth = 2.5;
-      ctx.globalAlpha = 0.7;
-      ctx.beginPath();
-      ctx.arc(0, 0, GAME_CONSTANTS.TANK_RADIUS + 5, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    ctx.save();
-    ctx.rotate(tank.angle);
-    if (isNeon || isFocused) {
-      ctx.shadowColor = tank.color;
-      ctx.shadowBlur = isFocused ? 16 : 12;
-    }
-
-    // 履带边条
-    ctx.fillStyle = isNeon ? '#0f172a' : '#1f2937';
-    ctx.fillRect(-13, -13, 26, 4);
-    ctx.fillRect(-13, 9, 26, 4);
-
-    // 车身矩形
-    ctx.fillStyle = tank.color;
-    ctx.strokeStyle = isNeon ? '#e2e8f0' : '#111827';
-    ctx.lineWidth = isFocused ? 2.2 : 1.6;
-    ctx.beginPath();
-    ctx.roundRect(-12, -10, 24, 20, 4);
-    ctx.fill();
-    ctx.stroke();
-
-    // 炮管
-    ctx.fillStyle = isNeon ? '#e2e8f0' : '#1e293b';
-    ctx.fillRect(0, -3, GAME_CONSTANTS.BARREL_LEN, 6);
-
-    // 炮塔圆盖
-    ctx.fillStyle = tank.color;
-    ctx.beginPath();
-    ctx.arc(0, 0, 7, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.restore();
-
-    // 智能铭牌（精简/全名/隐藏，防顶边裁切）
-    const labelText = getDisplayLabel(tank.name, state.labelMode, isFocused);
-    if (labelText) {
-      ctx.font = '600 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-      const textW = ctx.measureText(labelText).width;
-      const pillW = textW + 10;
-      const pillH = 16;
-      const placeBelow = tank.y < 40;
-      const pillY = placeBelow ? GAME_CONSTANTS.TANK_RADIUS + 6 : -GAME_CONSTANTS.TANK_RADIUS - 22;
-
-      ctx.fillStyle = isNeon ? 'rgba(15, 23, 42, 0.88)' : 'rgba(255, 255, 255, 0.92)';
-      ctx.strokeStyle = tank.color;
-      ctx.lineWidth = isFocused ? 1.8 : 1.2;
-      ctx.beginPath();
-      ctx.roundRect(-pillW / 2, pillY, pillW, pillH, 6);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.fillStyle = textColor;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(labelText, 0, pillY + pillH / 2 + 0.5);
-    }
-
-    ctx.restore();
-  }
-
-  // 粒子与爆炸冲击波
-  for (const p of state.particles) {
-    ctx.save();
-    ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
-    ctx.fillStyle = p.color;
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-
-  for (const s of state.shockwaves) {
-    ctx.save();
-    ctx.globalAlpha = Math.max(0, s.life / s.maxLife);
-    ctx.strokeStyle = s.color;
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-  }
-
+  field.units(ctx, state, getDisplayLabel);
   ctx.restore();
 
   // 更新顶部战况条 HUD
@@ -970,13 +655,13 @@ function gameLoop(ts) {
       while (state.accumulator >= fixedDt && steps < 12 && !state.engine.finished) {
         const events = state.engine.step();
         handleEvents(events);
-        updateEffects(fixedDt);
+        updateEffects(state, fixedDt);
         state.accumulator -= fixedDt;
         steps += 1;
       }
     }
   } else if (state.particles.length > 0 || state.shockwaves.length > 0 || state.muzzleFlashes.length > 0) {
-    updateEffects(frameDt);
+    updateEffects(state, frameDt);
   }
 
   renderFrame();
@@ -1034,6 +719,7 @@ function setSpeed(speedVal) {
 
 function toggleZenMode(forceVal = null) {
   state.zenMode = forceVal !== null ? forceVal : !state.zenMode;
+  document.body.classList.remove('panel-open');
   document.body.classList.toggle('zen-mode', state.zenMode);
   el.btnZenMode.classList.toggle('is-active', state.zenMode);
   el.btnZenMode.textContent = state.zenMode ? '退出大屏' : '纯净大屏';
@@ -1050,6 +736,16 @@ function togglePlayPause() {
 }
 
 function bindEvents() {
+  document.querySelector('#panel').onclick = () => document.body.classList.toggle('panel-open');
+  document.querySelector('#view').onclick = () => { field.overview = !field.overview; };
+  document.querySelector('#radar').onclick = e => {
+    const {width,height} = state.engine.arena;
+    const x = width * e.offsetX / e.target.clientWidth;
+    const y = height * e.offsetY / e.target.clientHeight;
+    const dist = t => Math.hypot(t.x-x,t.y-y);
+    const nearest = state.engine.tanks.filter(t=>t.alive).sort((a,b)=>dist(a)-dist(b))[0];
+    if (nearest) setFocus(nearest.id);
+  };
   window.addEventListener('resize', resizeCanvas);
 
   el.btnPlayPause.addEventListener('click', togglePlayPause);
@@ -1094,7 +790,7 @@ function bindEvents() {
   el.btnTheme.addEventListener('click', () => {
     state.theme = state.theme === 'classic' ? 'neon' : 'classic';
     document.documentElement.setAttribute('data-theme', state.theme);
-    el.btnTheme.textContent = state.theme === 'classic' ? '暗黑霓虹' : '白底极简';
+    el.btnTheme.textContent = state.theme === 'classic' ? '夜战模式' : '日间模式';
     renderFrame();
   });
 
@@ -1109,8 +805,8 @@ function bindEvents() {
     if (!state.engine) return;
     const rect = el.canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
-    const ax = ((e.clientX - rect.left) / rect.width) * state.engine.arena.width;
-    const ay = ((e.clientY - rect.top) / rect.height) * state.engine.arena.height;
+    const ax = field.x + (e.clientX - rect.left - rect.width/2) / field.scale;
+    const ay = field.y + (e.clientY - rect.top - rect.height/2) / field.sy;
 
     let closest = null;
     let bestDist = GAME_CONSTANTS.TANK_RADIUS + 14;
@@ -1237,6 +933,8 @@ function bindEvents() {
     } else if (e.code === 'Escape') {
       if (!el.promptModal.classList.contains('hidden')) {
         el.promptModal.classList.add('hidden');
+      } else if (document.body.classList.contains('panel-open')) {
+        document.body.classList.remove('panel-open');
       } else if (state.focusedBotId) {
         setFocus(null);
       } else if (state.zenMode) {
@@ -1248,7 +946,7 @@ function bindEvents() {
 
 async function init() {
   bindEvents();
-  await loadBots(false);
+  await Promise.all([loadBots(false), field.load()]);
   startNewMatch(false);
   requestAnimationFrame(gameLoop);
 }
