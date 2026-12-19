@@ -14,18 +14,18 @@ export function burst(state, event) {
       const duration=life*random(.58,1.25);
       state.particles.push({
         kind,x,y,z:muzzle?8:5,vx:v*Math.cos(a),vy:v*Math.sin(a),
-        vz:kind==='smoke'?random(6,23):random(3,blast?92:34),
+        vz:kind==='smoke'?random(6,23):blast?random(24,143):random(3,34),
         life:duration,maxLife:duration,size:size*random(.55,1.25),
         spin:random(-9,9),angle:a
       });
     }
   };
   if(blast) {
-    emit('flame',16,110,.5,11);
-    emit('metal',13,120,.92,2.3);
-    emit('spark',34,225,.6,1);
-    emit('smoke',10,61,1.45,13);
-    state.shockwaves.push({x,y,life:.46,maxLife:.46});
+    state.shockwaves.push(detonation(x,y));
+    emit('metal',20,157,1.04,1.65);
+    emit('soot',98,132,.85,.83);
+    emit('ember',52,182,.94,.98);
+    emit('spark',18,230,.48,.52);
   } else if(muzzle) {
     emit('spark',4,145,.16,.65);
     emit('smoke',3,55,.54,4.2);
@@ -90,6 +90,105 @@ function glow(c,x,y,r) {
   c.drawImage(halo,x-r,y-r,r*2,r*2);
 }
 
+// Each lobe has a hot core, a broken rim and an ash phase. Bake the small
+// pixel sprites once so overlapping explosions need only texture draws.
+function cloud(seed, colors) {
+  const tile=document.createElement('canvas');
+  tile.width=tile.height=48;
+  const ctx=tile.getContext('2d');
+  for(let y=-24;y<24;y++) for(let x=-24;x<24;x++) {
+    const angle=Math.atan2(y,x);
+    const folds=1.7*Math.sin(angle*5+seed)+1.2*Math.cos(angle*9-seed)
+      +.8*Math.sin(x*.65+y*.33+seed)+.7*Math.cos(y*.92-x*.42);
+    const radius=Math.hypot(x,y)+folds+random(-1.4,1.4);
+    if(radius>20) continue;
+    const shade=Math.floor(Math.max(0,radius+.07*y)*colors.length/22);
+    ctx.fillStyle=colors[Math.min(shade,colors.length-1)];
+    ctx.fillRect(x+24,y+24,1,1);
+  }
+  return tile;
+}
+
+const puffs=Array.from({length:6},(_,i)=>({
+  fire:cloud(i,['#fffde0','#fffcb3','#fff884','#ffea41','#ffce24','#ff8d18','#be4015','#632a21','#35212a99']),
+  ash:cloud(i,['#95887d','#83766b','#71645e','#665954','#554b48','#504341aa','#46373633'])
+}));
+
+function detonation(x,y) {
+  const lobes=[];
+  for(let i=0;i<23;i++) {
+    const ground=i>=17;
+    const a=i*2.4;
+    const distance=ground?random(6,19):random(5,27);
+    lobes.push({
+      ...puffs[i%puffs.length],
+      delay:ground?random(.23,.44):random(.01,.23),
+      x:Math.cos(a)*distance,
+      y:ground?random(3,14):Math.sin(a)*distance*.75-11,
+      radius:random(6,11),
+      rise:ground?5:random(18,38),
+      duration:random(.29,.53)
+    });
+  }
+  lobes.sort((a,b)=>a.y-b.y);
+  return {x,y,lobes,life:1.65,maxLife:1.65};
+}
+
+const unit=v=>Math.max(0,Math.min(1,v));
+function drawBlast(c,f) {
+  const t=f.maxLife-f.life;
+  c.save();
+  c.translate(f.x,f.y*pitch);
+  // Ground-level pressure wave and reflected light on the grass.
+  c.lineWidth=.48;
+  c.strokeStyle='#fffab9';
+  for(let i=0;i<2;i++) {
+    const u=unit((t-i*.075)/.63);
+    if(!u || u===1) continue;
+    c.globalAlpha=.85*(1-u);
+    const r=10+56*(1-(1-u)**2);
+    c.beginPath();
+    c.ellipse(0,0,r,r*pitch,0,0,tau);
+    c.stroke();
+  }
+  c.globalCompositeOperation='lighter';
+  c.globalAlpha=unit(1-t/.68);
+  glow(c,0,-8,72);
+  if(t<.21) {
+    c.globalAlpha=unit(1-t/.21);
+    glow(c,0,-8,54);
+    glow(c,0,-8,36);
+    c.save();
+    c.translate(0,-8);
+    c.scale(1,.035);
+    glow(c,0,0,70);
+    c.restore();
+  }
+  c.globalCompositeOperation='source-over';
+  c.imageSmoothingEnabled=false;
+  for(const l of f.lobes) {
+    const age=t-l.delay;
+    if(age<=0) continue;
+    const u=age/l.duration;
+    const spread=1-Math.exp(-age*10);
+    const x=l.x*spread+age*4;
+    const y=l.y*spread-l.rise*age;
+    const radius=l.radius*unit(age/.11)**.45;
+    const smokeR=radius*(.9+age*1.35);
+    c.globalAlpha=unit(u*1.4)*unit((1.18-age)/.82)*.53;
+    c.drawImage(l.ash,x-smokeR,y-smokeR,2*smokeR,2*smokeR);
+    if(u>=1) continue;
+    const r=radius*(1-.68*u**3);
+    c.globalAlpha=unit((1-u)*3);
+    c.drawImage(l.fire,x-r,y-r,2*r,2*r);
+    c.globalCompositeOperation='lighter';
+    c.globalAlpha=unit((1-u)*1.1);
+    glow(c,x,y,r*2.3);
+    c.globalCompositeOperation='source-over';
+  }
+  c.restore();
+}
+
 export function drawEffects(c,state) {
   c.save();
   for(const b of state.engine.bullets) {
@@ -121,17 +220,7 @@ export function drawEffects(c,state) {
     c.fillRect(-4,-1,8,2);
     c.restore();
   }
-  for(const f of state.shockwaves) {
-    const k=f.life/f.maxLife;
-    const r=5+42*(1-k*k);
-    c.globalAlpha=k;
-    c.strokeStyle='#ffda78';
-    c.lineWidth=2*k;
-    c.beginPath();
-    c.ellipse(f.x,f.y*pitch,r,r*pitch,0,0,tau);
-    c.stroke();
-    glow(c,f.x,f.y*pitch-7,48);
-  }
+  for(const f of state.shockwaves) drawBlast(c,f);
   for(const f of state.muzzleFlashes) {
     const k=f.life/f.maxLife;
     c.save();
@@ -155,13 +244,9 @@ export function drawEffects(c,state) {
       const r=s*(1.7-k);
       c.globalAlpha=k*(1-k)*1.9* Math.min(1,(1-k)*2.6);
       c.drawImage(smoke,x-r,y-r,2*r,2*r);
-    } else if(p.kind==='flame') {
-      const r=s*(1.2-k*.6);
-      glow(c,x,y,r*2.2);
-      c.fillStyle=k>.72?'#fff9b5':k>.34?'#ffbb23':'#ed5318';
-      c.fillRect(x-r*.67,y-r*.32,r*1.34,r*.64);
-      c.fillRect(x-r*.51,y-r*.51,r*1.02,r*1.02);
-      c.fillRect(x-r*.29,y-r*.73,r*.58,r*1.46);
+    } else if(p.kind==='soot' || p.kind==='ember') {
+      c.fillStyle=p.kind==='soot'?'#1c181b':k>.75?'#ffda4f':'#ff6719';
+      c.fillRect(x-s*.5,y-s*.5,s,s*1.27);
     } else if(p.kind==='spark') {
       c.strokeStyle=k>.6?'#fffabe':'#ff9a25';
       c.lineWidth=s;

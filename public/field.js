@@ -240,7 +240,16 @@ export const field = {
   draw(c,state) {
     const {engine,focusedBotId}=state;
     const {width:w,height:h}=c.canvas;
-    camera(this,engine,focusedBotId,w,h);
+    // Stay with a nearby blast through the secondary fireballs. Explicit
+    // camera choices, a new round or a resize always take precedence.
+    const hold = !this.overview && !focusedBotId && this.arena===engine.arena &&
+      this.frameWidth===w && this.frameHeight===h && !this.wasOverview &&
+      state.shockwaves.some(f => f.maxLife-f.life < .62 &&
+        Math.abs(f.x-this.x)*this.scale < w*.38 && Math.abs(f.y-this.y)*this.sy < h*.38);
+    if (!hold) camera(this,engine,focusedBotId,w,h);
+    this.frameWidth=w;
+    this.frameHeight=h;
+    this.wasOverview=this.overview;
     const {scale:s,sy,x,y,arena}=this;
     c.save();
     c.imageSmoothingEnabled=true;
