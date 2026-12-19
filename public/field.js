@@ -9,6 +9,10 @@ const view = document.querySelector('#view');
 const radar = document.querySelector('#radar').getContext('2d');
 const arenaCanvas = document.querySelector('#arena-canvas');
 const clamp = (v, low, high) => Math.max(low, Math.min(v,high));
+const smoothstep = (e0, e1, x) => {
+  const t = clamp((x - e0) / (e1 - e0), 0, 1);
+  return t * t * (3 - 2 * t);
+};
 const lerpAngle = (a, b, t) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * t;
 
 function tankPose(t, interp, currHeading) {
@@ -431,7 +435,7 @@ function drawMasonry(c, visible, start, depth, sprites) {
   return end;
 }
 
-function camera(field,engine,focus,w,h,frameDt=1/60,interp=null) {
+function camera(field,engine,focus,w,h,frameDt=1/60,interp=null,speed=1,blast=null) {
   const {arena,tanks}=engine;
   const fresh = field.arena!==arena;
   const live=tanks.filter(t=>t.alive);
@@ -443,8 +447,10 @@ function camera(field,engine,focus,w,h,frameDt=1/60,interp=null) {
       field.radarBg=buildRadarBg(arena);
       field.arena=arena;
     }
-    // Prefer a group of opponents at spawn over empty corners of the map.
-    const score=t=>live.reduce((s,u)=>s+Math.exp(-Math.hypot(t.x-u.x,t.y-u.y)/145),0);
+    // Prefer a group of opponents at spawn; mid-round also bias near current view
+    // so switching targets doesn't whip unnecessarily across the whole arena.
+    const score=t=>live.reduce((s,u)=>s+Math.exp(-Math.hypot(t.x-u.x,t.y-u.y)/145),0)
+      + (!fresh ? .65*Math.exp(-Math.hypot(t.x-field.x,t.y-field.y)/240) : 0);
     field.target=live.sort((a,b)=>score(b)-score(a))[0]?.id;
   }
   const dpr=field.dpr||1;
@@ -454,20 +460,85 @@ function camera(field,engine,focus,w,h,frameDt=1/60,interp=null) {
   const zoom=field.overview?fit:Math.max(fit,Math.min(4.5,Math.max(2.6,cw/375)));
   const sx=zoom*dpr,sy=sx*pitch;
   const centre=(v,dim,half)=>half>=dim/2?dim/2:clamp(v,half,dim-half);
-  // Frame the nearest duel unless the viewer picked a specific tank.
-  const distance=t=>Math.hypot((follow.x-t.x)/cw,(follow.y-t.y)*pitch/ch);
-  const rival=follow && !focus && live.filter(t=>t!==follow).sort((a,b)=>distance(a)-distance(b))[0];
-  const weight=rival ? .5*clamp((.85-distance(rival)*zoom)*4,0,1) : 0;
   const fp=follow ? tankPose(follow,interp,follow.angle) : null;
-  const rp=rival ? tankPose(rival,interp,rival.angle) : fp;
-  const fx=fp ? fp.x+weight*((rp?.x??fp.x)-fp.x) : field.x;
-  const fy=fp ? fp.y+weight*((rp?.y??fp.y)-fp.y) : field.y;
-  const tx=field.overview?arena.width/2:centre(fx,arena.width,w/sx/2-46);
-  const ty=field.overview?arena.height/2:centre(fy,arena.height,h/sy/2-68);
+  let fx=fp ? fp.x : field.x;
+  let fy=fp ? fp.y : field.y;
+  // Smoothly frame nearby opponents with C1 smoothstep weights so multiple
+  // nearby tanks never cause winner-takes-all target flip-flops.
+  if(fp && !focus && !field.overview) {
+    let sumX=0, sumY=0, sumW=0;
+    for(const u of live) {
+      if(u===follow) continue;
+      const up=tankPose(u,interp,u.angle);
+      const d=Math.hypot((fp.x-up.x)/cw,(fp.y-up.y)*pitch/ch)*zoom;
+      const rw=smoothstep(.92,.42,d);
+      if(rw>0) {
+        sumX+=(up.x-fp.x)*rw;
+        sumY+=(up.y-fp.y)*rw;
+        sumW+=rw;
+      }
+    }
+    if(sumW>0) {
+      let ox=sumX/(1+sumW), oy=sumY/(1+sumW);
+      const offR=Math.hypot(ox/cw,oy*pitch/ch)*zoom;
+      if(offR>.28) {
+        const k=.28/offR;
+        ox*=k;
+        oy*=k;
+      }
+      fx+=ox;
+      fy+=oy;
+    }
+  }
+  if(blast) {
+    // Anchor gently toward a nearby blast instead of hard-freezing camera motion.
+    if(field.holdBlast!==blast) {
+      field.holdBlast=blast;
+      field.holdX=field.x+(blast.x-field.x)*.35;
+      field.holdY=field.y+(blast.y-field.y)*.35;
+    }
+    fx=field.holdX;
+    fy=field.holdY;
+  } else {
+    field.holdBlast=null;
+  }
+  const halfW=w/sx/2-46, halfH=h/sy/2-68;
+  const tx=field.overview?arena.width/2:centre(fx,arena.width,halfW);
+  const ty=field.overview?arena.height/2:centre(fy,arena.height,halfH);
   const snap=fresh || field.scale!==sx;
-  const smooth=1-Math.exp(-4.5*frameDt);
-  field.x=snap?tx:field.x+(tx-field.x)*smooth;
-  field.y=snap?ty:field.y+(ty-field.y)*smooth;
+  if(snap) {
+    field.x=tx;
+    field.y=ty;
+    field.vx=0;
+    field.vy=0;
+  } else {
+    // Exact critically damped spring: C1 continuous velocity, zero overshoot.
+    const speedScale=Math.sqrt(clamp(speed||1,1,4));
+    const omega=(blast ? 3.8 : (focus ? 7.2 : 5.6))*speedScale;
+    const maxSpeed=520*speedScale;
+    const maxDist=(maxSpeed*Math.E)/omega;
+    let dx=field.x-tx, dy=field.y-ty;
+    const dist=Math.hypot(dx,dy);
+    let gx=tx, gy=ty;
+    if(dist>maxDist) {
+      const k=maxDist/dist;
+      dx*=k; dy*=k;
+      gx=field.x-dx; gy=field.y-dy;
+    }
+    const e=Math.exp(-omega*frameDt);
+    const vx=field.vx||0, vy=field.vy||0;
+    const cx=vx+omega*dx, cy=vy+omega*dy;
+    const nx=gx+(dx+cx*frameDt)*e;
+    const ny=gy+(dy+cy*frameDt)*e;
+    field.vx=(vx-omega*cx*frameDt)*e;
+    field.vy=(vy-omega*cy*frameDt)*e;
+    const clampedX=field.overview?nx:centre(nx,arena.width,halfW);
+    const clampedY=field.overview?ny:centre(ny,arena.height,halfH);
+    if(clampedX!==nx) field.vx=0;
+    if(clampedY!==ny) field.vy=0;
+    field.x=clampedX;
+    field.y=clampedY;
+  }
   field.scale=sx;
   field.sy=sy;
   const title=field.overview?'近景跟拍':'全场视角';
@@ -528,6 +599,11 @@ function updateWind(field, dt) {
 
 export const field = {
   overview:false,
+  vx:0,
+  vy:0,
+  holdBlast:null,
+  holdX:0,
+  holdY:0,
   tracks:new Tracks(),
   visibleWalls:[],
   windTime:0,
@@ -616,18 +692,19 @@ export const field = {
     }
     // Stay with a nearby blast through the secondary fireballs. Explicit
     // camera choices, a new round or a resize always take precedence.
-    const hold = !this.overview && !focusedBotId && this.arena===engine.arena &&
-      this.frameWidth===w && this.frameHeight===h && !this.wasOverview &&
-      state.shockwaves.some(f => f.maxLife-f.life < .62 &&
-        Math.abs(f.x-this.x)*this.scale < w*.38 && Math.abs(f.y-this.y)*this.sy < h*.38);
-    if (!hold) camera(this,engine,focusedBotId,w,h,frameDt,state.interp);
+    const blast = !this.overview && !focusedBotId && this.arena===engine.arena &&
+      this.frameWidth===w && this.frameHeight===h && !this.wasOverview
+      ? state.shockwaves.find(f => f.maxLife-f.life < .62 &&
+          Math.abs(f.x-this.x)*this.scale < w*.38 && Math.abs(f.y-this.y)*this.sy < h*.38) || null
+      : null;
+    camera(this,engine,focusedBotId,w,h,frameDt,state.interp,state.speed,blast);
     this.frameWidth=w;
     this.frameHeight=h;
     this.wasOverview=this.overview;
     const {scale:s,sy,x,y,arena}=this;
     c.save();
     c.imageSmoothingEnabled=true;
-    c.translate(Math.round(w/2-x*s),Math.round(h/2-y*sy));
+    c.translate(w/2-x*s,h/2-y*sy);
     c.scale(s,sy);
     const left=x-w/s/2-2,top=y-h/sy/2-2;
     if(state.running || engine.tick===0) updateWind(this,frameDt);
@@ -704,8 +781,8 @@ export const field = {
     for(const {t,x:tx,y:ty} of live) {
       const name=label(t.name,state.labelMode,focusedBotId===t.id);
       if(!name) continue;
+      if(c.label){c.label(name,tx*this.scale,ty*this.sy-22*this.scale-size,size,t.color,dpr);continue;}
       const x=Math.round(tx*this.scale),y=Math.round(ty*this.sy-22*this.scale-size);
-      if(c.label){c.label(name,x,y,size,t.color,dpr);continue;}
       const pad=Math.round(10*dpr),bar=Math.round(5*dpr);
       const w=Math.ceil(c.measureText(name).width/2)+pad;
       c.fillStyle='#101b21dd';
