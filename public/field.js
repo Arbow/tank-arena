@@ -144,7 +144,7 @@ function buildWalls(arena) {
   return c.canvas;
 }
 
-function camera(field,engine,focus,w,h) {
+function camera(field,engine,focus,w,h,frameDt=1/60) {
   const {arena,tanks}=engine;
   const fresh = field.arena!==arena;
   const live=tanks.filter(t=>t.alive);
@@ -161,22 +161,25 @@ function camera(field,engine,focus,w,h) {
     const score=t=>live.reduce((s,u)=>s+Math.exp(-Math.hypot(t.x-u.x,t.y-u.y)/145),0);
     field.target=live.sort((a,b)=>score(b)-score(a))[0]?.id;
   }
+  const dpr=field.dpr||1;
+  const cw=w/dpr,ch=h/dpr;
   const follow=live.find(t=>t.id===focus) || live.find(t=>t.id===field.target);
-  const fit=Math.min((w-42)/arena.width,Math.max(120,h-215)/(arena.height*pitch));
-  const zoom=field.overview?fit:Math.max(fit,Math.min(4.5,Math.max(2.6,w/375)));
-  const sx=zoom,sy=zoom*pitch;
+  const fit=Math.min((cw-42)/arena.width,Math.max(120,ch-215)/(arena.height*pitch));
+  const zoom=field.overview?fit:Math.max(fit,Math.min(4.5,Math.max(2.6,cw/375)));
+  const sx=zoom*dpr,sy=sx*pitch;
   const centre=(v,dim,half)=>half>=dim/2?dim/2:clamp(v,half,dim-half);
   // Frame the nearest duel unless the viewer picked a specific tank.
-  const distance=t=>Math.hypot((follow.x-t.x)/w,(follow.y-t.y)*pitch/h);
+  const distance=t=>Math.hypot((follow.x-t.x)/cw,(follow.y-t.y)*pitch/ch);
   const rival=follow && !focus && live.filter(t=>t!==follow).sort((a,b)=>distance(a)-distance(b))[0];
   const weight=rival ? .5*clamp((.85-distance(rival)*zoom)*4,0,1) : 0;
   const fx=follow ? follow.x+weight*((rival?.x??follow.x)-follow.x) : field.x;
   const fy=follow ? follow.y+weight*((rival?.y??follow.y)-follow.y) : field.y;
   const tx=field.overview?arena.width/2:centre(fx,arena.width,w/sx/2-46);
   const ty=field.overview?arena.height/2:centre(fy,arena.height,h/sy/2-68);
-  const snap=fresh || field.scale!==zoom;
-  field.x=snap?tx:field.x+(tx-field.x)*.14;
-  field.y=snap?ty:field.y+(ty-field.y)*.14;
+  const snap=fresh || field.scale!==sx;
+  const smooth=1-Math.exp(-4.5*frameDt);
+  field.x=snap?tx:field.x+(tx-field.x)*smooth;
+  field.y=snap?ty:field.y+(ty-field.y)*smooth;
   field.scale=sx;
   field.sy=sy;
   const title=field.overview?'近景跟拍':'全场视角';
@@ -255,7 +258,7 @@ export const field = {
     badge.scale(3,3*pitch);
     drawTank(badge,{x:15,y:26,angle:-.35,color:'#ffb82e'});
   },
-  draw(c,state,shrinkActive) {
+  draw(c,state,shrinkActive,frameDt=1/60) {
     const {engine,focusedBotId}=state;
     const {width:w,height:h}=c.canvas;
     // Upload every team before playback so bringing a new tank into view
@@ -272,7 +275,7 @@ export const field = {
       this.frameWidth===w && this.frameHeight===h && !this.wasOverview &&
       state.shockwaves.some(f => f.maxLife-f.life < .62 &&
         Math.abs(f.x-this.x)*this.scale < w*.38 && Math.abs(f.y-this.y)*this.sy < h*.38);
-    if (!hold) camera(this,engine,focusedBotId,w,h);
+    if (!hold) camera(this,engine,focusedBotId,w,h,frameDt);
     this.frameWidth=w;
     this.frameHeight=h;
     this.wasOverview=this.overview;
@@ -357,7 +360,8 @@ export const field = {
     }
     c.scale(1,1/pitch);
     drawEffects(c,state,this);
-    const size=clamp(this.scale*4.5,11,16);
+    const dpr=this.dpr||1;
+    const size=Math.round(clamp((this.scale/dpr)*4.5,11,16)*dpr);
     c.scale(1/this.scale,1/this.scale);
     c.font='bold '+size+'px monospace';
     c.textBaseline='middle';
@@ -366,14 +370,15 @@ export const field = {
       const name=label(t.name,state.labelMode,focusedBotId===t.id);
       if(!name) continue;
       const x=Math.round(t.x*this.scale),y=Math.round(t.y*this.sy-22*this.scale-size);
-      if(c.label){c.label(name,x,y,size,t.color);continue;}
-      const w=Math.ceil(c.measureText(name).width/2)+10;
+      if(c.label){c.label(name,x,y,size,t.color,dpr);continue;}
+      const pad=Math.round(10*dpr),bar=Math.round(5*dpr);
+      const w=Math.ceil(c.measureText(name).width/2)+pad;
       c.fillStyle='#101b21dd';
-      c.fillRect(x-w,y-size/2-5,w*2,size+10);
+      c.fillRect(x-w,y-size/2-pad/2,w*2,size+pad);
       c.fillStyle=t.color;
-      c.fillRect(x-w,y-size/2-5,5,size+10);
+      c.fillRect(x-w,y-size/2-pad/2,bar,size+pad);
       c.fillStyle='#fffce2';
-      c.fillText(name,x+2,y+1);
+      c.fillText(name,x+Math.round(2*dpr),y+Math.round(dpr));
     }
   }
 };

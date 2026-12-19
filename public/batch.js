@@ -209,19 +209,20 @@ export class SpriteBatch {
     if(dx===undefined)this.quad(x,y,w,h,region.u,region.v,img.width,img.height,white);
     else this.quad(dx,dy,dw,dh,region.u+x,region.v+y,w,h,white);
   }
-  label(text,x,y,size,color){
-    const key=text+size+color;
+  label(text,x,y,size,color,dpr=1){
+    const key=text+size+color+dpr;
     let img=this.labels.get(key);
     if(!img){
       img=document.createElement('canvas');
       const ctx=img.getContext('2d');
+      const pad=Math.round(10*dpr),bar=Math.round(5*dpr);
       ctx.font=this.font;
-      img.width=Math.ceil(ctx.measureText(text).width)+20;
-      img.height=Math.ceil(size)+10;
+      img.width=Math.ceil(ctx.measureText(text).width)+pad*2;
+      img.height=Math.ceil(size)+pad;
       ctx.fillStyle='#101b21dd';ctx.fillRect(0,0,img.width,img.height);
-      ctx.fillStyle=color;ctx.fillRect(0,0,5,img.height);
+      ctx.fillStyle=color;ctx.fillRect(0,0,bar,img.height);
       ctx.font=this.font;ctx.textAlign='center';ctx.textBaseline='middle';
-      ctx.fillStyle='#fffce2';ctx.fillText(text,img.width/2+2,img.height/2+1);
+      ctx.fillStyle='#fffce2';ctx.fillText(text,img.width/2+Math.round(2*dpr),img.height/2+Math.round(dpr));
       if(this.labels.size>128)this.labels.clear();
       this.labels.set(key,img);
     }

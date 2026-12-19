@@ -106,7 +106,8 @@ const state = {
   wrecks: [],
   autoNextTimer: null,
   autoNextCountdownInterval: null,
-  nextFrameTs: 0,
+  lastFrameTs: 0,
+  accumulator: 0,
   theme: 'classic',
 };
 
@@ -572,6 +573,8 @@ function startNewMatch(autoStart = true) {
 
   preparePlayback(selected, getEngineOptions(state.roundNumber));
   state.running = autoStart;
+  state.accumulator = 0;
+  state.lastFrameTs = 0;
   state.introRemaining = autoStart && el.optSpawnPreview.checked ? state.introTotal : 0;
   if (state.introRemaining > 0) {
     el.introOverlay.classList.remove('hidden');
@@ -655,25 +658,29 @@ function showWinnerBanner(summary) {
   el.winnerBanner.classList.remove('hidden');
 }
 
+const MAX_RENDER_DPR = 1.5;
+
 function resizeCanvas() {
   if (!state.engine) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, MAX_RENDER_DPR);
   const {width, height} = el.canvasWrapper.getBoundingClientRect();
-  el.canvas.width = Math.round(width);
-  el.canvas.height = Math.round(height);
+  el.canvas.width = Math.max(1, Math.round(width * dpr));
+  el.canvas.height = Math.max(1, Math.round(height * dpr));
+  field.dpr = dpr;
 }
 
 function setText(node, text) {
   if (node.textContent !== text) node.textContent = text;
 }
 
-function renderFrame() {
+function renderFrame(frameDt = GAME_CONSTANTS.DT) {
   const engine = state.engine;
   if (!engine) return;
 
   const arena = engine.arena;
   // 缩圈毒圈危险区渲染
   const shrinkActive = engine.options.enableShrink && engine.time >= GAME_CONSTANTS.SHRINK_START_TIME;
-  field.draw(ctx, state, shrinkActive);
+  field.draw(ctx, state, shrinkActive, frameDt);
   if (shrinkActive && !gl) {
     ctx.save();
     ctx.fillStyle = 'rgba(239, 68, 68, 0.11)';
@@ -710,18 +717,15 @@ function renderFrame() {
   }
 }
 
-// Present one frame per two 60 Hz simulation steps. Keep a running
-// deadline so refresh jitter and 60/90/120 Hz displays don't cause drift.
-const FRAME_MS = 1000/30;
+// Run at native display refresh (60 FPS on ArkWeb). Snap 60 Hz frame deltas
+// to an exact simulation step so 1x playback never jitters 0-2-0-2 ticks.
+const MAX_FRAME_DT = 0.05;
+const MAX_TICKS_PER_FRAME = 12;
 function gameLoop(ts) {
-  if (!state.nextFrameTs) state.nextFrameTs = ts;
-  if (ts < state.nextFrameTs - 1) {
-    requestAnimationFrame(gameLoop);
-    return;
-  }
-  const due = 1 + Math.floor((ts - state.nextFrameTs + 1) / FRAME_MS);
-  state.nextFrameTs += due*FRAME_MS;
-  const frameDt = Math.min(due,3)*FRAME_MS/1000;
+  if (!state.lastFrameTs) state.lastFrameTs = ts;
+  let frameDt = Math.max(0, Math.min(MAX_FRAME_DT, (ts - state.lastFrameTs) / 1000));
+  state.lastFrameTs = ts;
+  if (frameDt >= 0.013 && frameDt <= 0.0205) frameDt = GAME_CONSTANTS.DT;
 
   if (state.engine && state.running && !state.engine.finished) {
     if (state.introRemaining > 0) {
@@ -731,20 +735,30 @@ function gameLoop(ts) {
       }
       if (state.introRemaining === 0) {
         el.introOverlay.classList.add('hidden');
+        state.accumulator = 0;
       }
     } else {
-      const ticks=Math.min(12,Math.round(frameDt*state.speed/GAME_CONSTANTS.DT));
-      for(let i=0;i<ticks && !state.engine.finished;i++){
-        if(simulation && !queue.length) break;
+      state.accumulator = Math.min(
+        state.accumulator + frameDt * state.speed,
+        GAME_CONSTANTS.DT * MAX_TICKS_PER_FRAME
+      );
+      let ticks = 0;
+      while (state.accumulator >= GAME_CONSTANTS.DT - 1e-6 && ticks < MAX_TICKS_PER_FRAME && !state.engine.finished) {
+        if (simulation && !queue.length) {
+          state.accumulator = Math.min(state.accumulator, GAME_CONSTANTS.DT);
+          break;
+        }
+        state.accumulator = Math.max(0, state.accumulator - GAME_CONSTANTS.DT);
+        ticks++;
         handleEvents(advanceMatch());
-        updateEffects(state,GAME_CONSTANTS.DT);
+        updateEffects(state, GAME_CONSTANTS.DT);
       }
     }
   } else if (state.particles.length > 0 || state.shockwaves.length > 0 || state.muzzleFlashes.length > 0) {
-    updateEffects(state, frameDt);
+    updateEffects(state, frameDt || GAME_CONSTANTS.DT);
   }
 
-  renderFrame();
+  renderFrame(frameDt || GAME_CONSTANTS.DT);
   requestAnimationFrame(gameLoop);
 }
 
@@ -812,6 +826,7 @@ function togglePlayPause() {
     return;
   }
   state.running = !state.running;
+  state.accumulator = 0;
   updatePlayButton();
 }
 
@@ -886,8 +901,10 @@ function bindEvents() {
     if (!state.engine) return;
     const rect = el.canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
-    const ax = field.x + (e.clientX - rect.left - rect.width/2) / field.scale;
-    const ay = field.y + (e.clientY - rect.top - rect.height/2) / field.sy;
+    const rx = el.canvas.width / rect.width;
+    const ry = el.canvas.height / rect.height;
+    const ax = field.x + (e.clientX - rect.left - rect.width/2) * rx / field.scale;
+    const ay = field.y + (e.clientY - rect.top - rect.height/2) * ry / field.sy;
 
     let closest = null;
     let bestDist = GAME_CONSTANTS.TANK_RADIUS + 14;
