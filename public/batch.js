@@ -448,6 +448,31 @@ export class SpriteBatch {
     else this.quad(dx, dy, dw, dh, region.u + x, region.v + y, w, h, white);
   }
 
+  // Emit a bottom-anchored grass clump skewed by `lean` without touching the transform stack.
+  skewSprite(img, x, y, flip, lean, halfW, h, alpha) {
+    const region = this.region(img);
+    if (this.count === CAPACITY) this.flush();
+    const data = this.data;
+    const j = this.count++ * 32;
+    const op = this.globalCompositeOperation === 'lighter' ? 0 : alpha;
+    const a = this.a, tb = this.b, c = this.c, d = this.d;
+    const bx = this.e + x * a + y * c;
+    const by = this.f + x * tb + y * d;
+    const fx = halfW * flip * a, fy = halfW * flip * tb;
+    const tx = bx + lean * a - h * c, ty = by + lean * tb - h * d;
+    const u0 = region.u + .5, v0 = region.v + .5;
+    const u1 = u0 + img.width - 1, v1 = v0 + img.height - 1;
+    // TL, TR, BR, BL in local coords: top y=-h shifted by +lean, bottom y=0.
+    data[j]      = tx - fx; data[j + 1]  = ty - fy; data[j + 2]  = u0; data[j + 3]  = v0;
+    data[j + 4]  = alpha;   data[j + 5]  = alpha;   data[j + 6]  = alpha; data[j + 7]  = op;
+    data[j + 8]  = tx + fx; data[j + 9]  = ty + fy; data[j + 10] = u1; data[j + 11] = v0;
+    data[j + 12] = alpha;   data[j + 13] = alpha;   data[j + 14] = alpha; data[j + 15] = op;
+    data[j + 16] = bx + fx; data[j + 17] = by + fy; data[j + 18] = u1; data[j + 19] = v1;
+    data[j + 20] = alpha;   data[j + 21] = alpha;   data[j + 22] = alpha; data[j + 23] = op;
+    data[j + 24] = bx - fx; data[j + 25] = by - fy; data[j + 26] = u0; data[j + 27] = v1;
+    data[j + 28] = alpha;   data[j + 29] = alpha;   data[j + 30] = alpha; data[j + 31] = op;
+  }
+
   label(text, x, y, size, color, dpr = 1) {
     const key = text + size + color + dpr;
     let img = this.labels.get(key);

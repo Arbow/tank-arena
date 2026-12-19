@@ -230,6 +230,7 @@ function plantGrass(arena) {
     const g=art.groundColors[k+1];
     if(g-Math.max(art.groundColors[k],art.groundColors[k+2])<22) continue;
     roots[j*cols+i]={x,y,h:3.4+random()*1.7,flip:random()<.5?1:-1,
+      phase:.054*x-.026*y,
       shade:g<114?0:g<170?1:2,pressure:0};
   }
   return {cols,rows,roots};
@@ -246,16 +247,38 @@ function drawMeadow(c,field,left,top,right,bottom,night) {
     if(root) root.pressure=0;
   }
   field.tracks.pressGrass(grass,grassCell);
+  const gustAmp=field.gust*1.8, gustTime=field.windTime*2.35;
+  const clumps=art.clumps;
+  if(c.skewSprite) {
+    for(let j=y0;j<y1;j++) {
+      const row=j*cols;
+      for(let i=x0;i<x1;i++) {
+        const root=roots[row+i];
+        if(!root) continue;
+        const pressure=root.pressure;
+        const height=root.h*(1-.84*pressure);
+        const lean=gustAmp ? .9+gustAmp*Math.sin(root.phase-gustTime) : .9;
+        const sprite=clumps[night?3:root.shade];
+        root.height=height;
+        root.lean=lean;
+        root.sprite=sprite;
+        if(pressure>=.98) continue;
+        c.skewSprite(sprite,root.x,root.y,root.flip,lean,1.65,height,.48*(1-pressure));
+      }
+    }
+    return;
+  }
   c.save();
   for(let j=y0;j<y1;j++) for(let i=x0;i<x1;i++) {
     const root=roots[j*cols+i];
     if(!root) continue;
     const {x,y,pressure}=root;
     const height=root.h*(1-.84*pressure);
-    const lean=field.gust ? .9+field.gust*1.8*Math.sin(.054*x-.026*y-field.windTime*2.35) : .9;
+    const lean=gustAmp ? .9+gustAmp*Math.sin(root.phase-gustTime) : .9;
     root.height=height;
     root.lean=lean;
-    root.sprite=art.clumps[night?3:root.shade];
+    root.sprite=clumps[night?3:root.shade];
+    if(pressure>=.98) continue;
     c.globalAlpha=.48*(1-pressure);
     c.save();
     c.transform(root.flip,0,-lean/height,1,x,y);
