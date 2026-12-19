@@ -115,7 +115,14 @@ const state = {
   autoNextTimer: null,
   autoNextCountdownInterval: null,
   lastFrameTs: 0,
+  nextRenderTs: 0,
   accumulator: 0,
+  interp: {
+    alpha: 1,
+    ready: false,
+    tanks: new Map(),
+    bullets: new Map(),
+  },
   theme: 'classic',
 };
 
@@ -651,6 +658,11 @@ function startNewMatch(autoStart = true) {
   state.running = autoStart;
   state.accumulator = 0;
   state.lastFrameTs = 0;
+  state.nextRenderTs = 0;
+  state.interp.alpha = 1;
+  state.interp.ready = false;
+  state.interp.tanks.clear();
+  state.interp.bullets.clear();
   state.introRemaining = autoStart && el.optSpawnPreview.checked ? state.introTotal : 0;
   if (state.introRemaining > 0) {
     el.introOverlay.classList.remove('hidden');
@@ -793,11 +805,44 @@ function renderFrame(frameDt = GAME_CONSTANTS.DT) {
   }
 }
 
-// Round elapsed playback time to the nearest tick. Keep the signed remainder
-// so small 60 Hz timing fluctuations don't cause skipped or doubled ticks.
+function capturePrevPose() {
+  const engine = state.engine;
+  if (!engine) return;
+  const { tanks, bullets } = state.interp;
+  for (const t of engine.tanks) {
+    let rec = tanks.get(t.id);
+    if (!rec) {
+      rec = {};
+      tanks.set(t.id, rec);
+    }
+    rec.x = t.x;
+    rec.y = t.y;
+    rec.angle = t.angle;
+    rec.heading = field.tracks.poses.get(t.id)?.a ?? t.angle;
+    rec.alive = t.alive;
+  }
+  bullets.clear();
+  for (const b of engine.bullets) {
+    bullets.set(b.id, { x: b.x, y: b.y, bounces: b.bounces });
+  }
+  state.interp.ready = true;
+}
+
+// Follow display VSync up to 120 FPS (60/90/120 Hz render every VSync; >120 Hz
+// monitors are capped at 120 FPS). Keep physics locked at 60 Hz and interpolate
+// render poses by `accumulator / DT` for smooth motion on 90/120 Hz displays.
 const MAX_FRAME_DT = 0.05;
 const MAX_TICKS_PER_FRAME = 12;
+const MIN_RENDER_MS = 1000 / 120;
 function gameLoop(ts) {
+  if (!state.nextRenderTs) state.nextRenderTs = ts;
+  if (ts < state.nextRenderTs - 1.0) {
+    requestAnimationFrame(gameLoop);
+    return;
+  }
+  state.nextRenderTs += MIN_RENDER_MS;
+  if (ts - state.nextRenderTs > MIN_RENDER_MS) state.nextRenderTs = ts;
+
   if (!state.lastFrameTs) state.lastFrameTs = ts;
   const frameDt = Math.max(0, Math.min(MAX_FRAME_DT, (ts - state.lastFrameTs) / 1000));
   state.lastFrameTs = ts;
@@ -812,26 +857,38 @@ function gameLoop(ts) {
         el.introOverlay.classList.add('hidden');
         state.accumulator = 0;
       }
+      state.interp.alpha = 1;
     } else {
+      const simDt = frameDt * state.speed;
+      if (state.particles.length > 0 || state.shockwaves.length > 0 || state.muzzleFlashes.length > 0) {
+        updateEffects(state, simDt);
+      }
       state.accumulator = Math.min(
-        state.accumulator + frameDt * state.speed,
+        state.accumulator + simDt,
         GAME_CONSTANTS.DT * MAX_TICKS_PER_FRAME
       );
       let ticks = 0;
-      while (state.accumulator >= GAME_CONSTANTS.DT / 2 && ticks < MAX_TICKS_PER_FRAME && !state.engine.finished) {
+      while (state.accumulator >= GAME_CONSTANTS.DT && ticks < MAX_TICKS_PER_FRAME && !state.engine.finished) {
         if (workerActive && !queueLength()) {
           state.accumulator = Math.min(state.accumulator, GAME_CONSTANTS.DT);
           break;
         }
+        capturePrevPose();
         state.accumulator -= GAME_CONSTANTS.DT;
         ticks++;
         handleEvents(advanceMatch());
         field.tracks.sample(state.engine);
-        updateEffects(state, GAME_CONSTANTS.DT);
       }
+      state.interp.alpha =
+        state.engine.finished || !state.interp.ready
+          ? 1
+          : Math.max(0, Math.min(1, state.accumulator / GAME_CONSTANTS.DT));
     }
-  } else if (state.particles.length > 0 || state.shockwaves.length > 0 || state.muzzleFlashes.length > 0) {
-    updateEffects(state, frameDt || GAME_CONSTANTS.DT);
+  } else {
+    state.interp.alpha = 1;
+    if (state.particles.length > 0 || state.shockwaves.length > 0 || state.muzzleFlashes.length > 0) {
+      updateEffects(state, frameDt || GAME_CONSTANTS.DT);
+    }
   }
 
   renderFrame(frameDt || GAME_CONSTANTS.DT);
@@ -903,6 +960,7 @@ function togglePlayPause() {
   }
   state.running = !state.running;
   state.accumulator = 0;
+  state.interp.alpha = 1;
   updatePlayButton();
 }
 
