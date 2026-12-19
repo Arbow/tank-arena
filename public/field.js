@@ -101,47 +101,91 @@ function drawTank(c,t,heading=t.angle) {
   c.restore();
 }
 
-function buildWalls(arena) {
-  const c = surface((arena.width+60)*3,(arena.height+60)*3);
-  c.scale(3,3);
-  c.translate(30,30);
-  const walls = arena.walls;
-  const path = new Path2D();
-  for (const w of walls) {
-    path.moveTo(w.x1,w.y1);
-    path.lineTo(w.x2,w.y2);
+function makeWallSprites() {
+  const bake = (sx,sy,sw,sh,w,h,night) => {
+    const c = surface(w,h);
+    c.imageSmoothingQuality='high';
+    c.drawImage(art.wall,sx,sy,sw,sh,0,0,w,h);
+    if(night) {
+      c.fillStyle='#12254ca6';
+      c.fillRect(0,0,w,h);
+    }
+    return c.canvas;
+  };
+  return {
+    day: {
+      top: bake(0,0,2172,265,420,32,false),
+      face: bake(0,265,2172,459,420,36,false),
+      end: bake(0,265,180,459,32,36,false),
+    },
+    night: {
+      top: bake(0,0,2172,265,420,32,true),
+      face: bake(0,265,2172,459,420,36,true),
+      end: bake(0,265,180,459,32,36,true),
+    },
+  };
+}
+
+function buildWallData(arena) {
+  return arena.walls.map(({x1,y1,x2,y2}) => {
+    const vertical=x1===x2;
+    const x=Math.min(x1,x2), y=Math.min(y1,y2);
+    const spanLen=Math.abs(x2-x1)+Math.abs(y2-y1);
+    const length=spanLen+10;
+    const count=Math.ceil(length/137);
+    return {
+      vertical,x,y,spanLen,length,count,tileSpan:length/count,
+      minX:x-14, maxX:(vertical?x:x+spanLen)+18,
+      minY:y-20, maxY:(vertical?y+spanLen:y)+18,
+    };
+  });
+}
+
+function drawWalls(c, wallData, left, top, right, bottom, night) {
+  const visible = [];
+  for (const w of wallData) {
+    if (w.maxX < left || w.minX > right || w.maxY < top || w.minY > bottom) continue;
+    visible.push(w);
   }
-  c.lineCap='square';
-  for (const [x,y,width,shade] of [[4,5,17,'#08233044'],[3,4,13,'#10232988'],[0,0,11,'#202420']]) {
-    c.save();
-    c.translate(x,y);
-    c.lineWidth=width;
-    c.strokeStyle=shade;
-    c.stroke(path);
-    c.restore();
-  }
-  // Bake static masonry once. Top slices meet over the vertical end caps.
-  for (const top of [false,true]) {
-    for (const {x1,y1,x2,y2} of walls) {
-      const vertical=x1===x2;
-      const length=Math.abs(x2-x1)+Math.abs(y2-y1)+10;
-      c.save();
-      c.translate(Math.min(x1,x2),Math.min(y1,y2)-11);
-      if(vertical && !top) {
-        c.drawImage(art.wall,0,265,180,459,-5,length-5,10,11);
-      } else {
-        if(vertical) c.rotate(Math.PI/2);
-        const count=Math.ceil(length/137);
-        for(let i=0;i<count;i++){
-          const span=length/count;
-          c.drawImage(art.wall,0,top?0:265,2172,top?265:459,
-            i*span-5,top?-5:5,span+.2,top?10:11);
-        }
-      }
-      c.restore();
+  if (!visible.length) return;
+  const sprites = night ? art.wallSprites.night : art.wallSprites.day;
+  const layers = [
+    [-4.5, -3.5, 17, '#08233044'],
+    [-3.5, -2.5, 13, '#10232988'],
+    [-5.5, -5.5, 11, night ? '#17253d' : '#202420'],
+  ];
+  for (const [ox, oy, thick, shade] of layers) {
+    c.fillStyle = shade;
+    for (const w of visible) {
+      if (w.vertical) c.fillRect(w.x + ox, w.y + oy, thick, w.spanLen + thick);
+      else c.fillRect(w.x + ox, w.y + oy, w.spanLen + thick, thick);
     }
   }
-  return c.canvas;
+  // Draw front masonry faces and vertical end caps first so top caps meet cleanly over them.
+  for (const w of visible) {
+    if (w.vertical) {
+      c.drawImage(sprites.end, w.x - 5, w.y + w.spanLen - 6, 10, 11);
+    } else {
+      for (let i = 0; i < w.count; i++) {
+        c.drawImage(sprites.face, w.x + i * w.tileSpan - 5, w.y - 6, w.tileSpan + .2, 11);
+      }
+    }
+  }
+  for (const w of visible) {
+    if (w.vertical) {
+      c.save();
+      c.translate(w.x, w.y - 11);
+      c.rotate(Math.PI / 2);
+      for (let i = 0; i < w.count; i++) {
+        c.drawImage(sprites.top, i * w.tileSpan - 5, -5, w.tileSpan + .2, 10);
+      }
+      c.restore();
+    } else {
+      for (let i = 0; i < w.count; i++) {
+        c.drawImage(sprites.top, w.x + i * w.tileSpan - 5, w.y - 16, w.tileSpan + .2, 10);
+      }
+    }
+  }
 }
 
 function camera(field,engine,focus,w,h,frameDt=1/60) {
@@ -151,7 +195,7 @@ function camera(field,engine,focus,w,h,frameDt=1/60) {
   const target=live.find(t=>t.id===focus) || live.find(t=>t.id===field.target);
   if(fresh || !target) {
     if(fresh) {
-      field.walls=buildWalls(arena);
+      field.wallData=buildWallData(arena);
       field.arena=arena;
       field.marks=[];
       field.last=new Map();
@@ -254,6 +298,7 @@ export const field = {
     const tread=surface(160,33);
     tread.drawImage(art.tread,0,134,2172,441,0,0,160,33);
     art.wheels=tread.canvas;
+    art.wallSprites=makeWallSprites();
     const badge=document.querySelector('#badge').getContext('2d');
     badge.scale(3,3*pitch);
     drawTank(badge,{x:15,y:26,angle:-.35,color:'#ffb82e'});
@@ -264,6 +309,11 @@ export const field = {
     // Upload every team before playback so bringing a new tank into view
     // doesn't require reading back and tinting the source art mid-frame.
     if(this.arena!==engine.arena) {
+      if(c.region) {
+        for(const set of [art.wallSprites.day, art.wallSprites.night]) {
+          c.region(set.top); c.region(set.face); c.region(set.end);
+        }
+      }
       for(const tank of engine.tanks){
         const {hull,gun}=tankParts(tank);
         if(c.region) for(const img of [...hull,...gun]) c.region(img);
@@ -332,11 +382,12 @@ export const field = {
     for(const t of state.wrecks) {
       c.drawImage(this.crater,t.x-27,t.y-27,54,54);
     }
-    if(!c.ground) c.drawImage(this.walls,-30,-30,arena.width+60,arena.height+60);
+    const right=left+w/s+4, bottom=top+h/sy+4;
     if(!c.ground && state.theme==='neon') {
       c.fillStyle='#12254ca6';
       c.fillRect(left,top,w/s+4,h/sy+4);
     }
+    drawWalls(c,this.wallData,left,top,right,bottom,state.theme==='neon');
     if(radar.canvas.hidden!==this.overview) radar.canvas.hidden=this.overview;
     if(!this.overview && (this.mapArena!==arena || engine.time-this.mapTime>=.05)) {
       map(this,engine);

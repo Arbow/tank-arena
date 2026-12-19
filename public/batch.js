@@ -16,7 +16,7 @@ const fragment=`#version 300 es
 precision highp float;
 in vec2 tex;
 in vec4 color;
-uniform sampler2D atlas,grass,walls;
+uniform sampler2D atlas,grass;
 uniform vec2 arena;
 uniform vec4 settings;
 uniform bool terrain;
@@ -26,8 +26,6 @@ void main(){
     vec3 ground=texture(grass,tex/370.).rgb;
     if(any(lessThan(tex,vec2(0.)))||any(greaterThan(tex,arena)))
       ground=mix(ground,vec3(.035,.11,.16),.63);
-    vec4 wall=texture(walls,(tex+30.)/(arena+60.));
-    ground=ground*(1.-wall.a)+wall.rgb;
     if(settings.w>0.)ground=mix(ground,vec3(.07,.145,.30),.65);
     if(settings.z>0.){
       vec2 d=tex-settings.xy;
@@ -101,7 +99,7 @@ export class SpriteBatch {
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,true);
-    for(const [i,name] of ['atlas','grass','walls'].entries()){
+    for(const [i,name] of ['atlas','grass'].entries()){
       gl.activeTexture(gl.TEXTURE0+i);
       gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
       gl.uniform1i(this.uniform(name),i);
@@ -110,7 +108,7 @@ export class SpriteBatch {
       gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
     }
-    this.grass=this.walls=null;
+    this.grass=null;
     this.count=0;
     this.resetAtlas();
     this.stack=[];
@@ -134,11 +132,10 @@ export class SpriteBatch {
     const {arena}=engine;
     gl.viewport(0,0,this.canvas.width,this.canvas.height);
     gl.uniform2f(this.uniform('viewport'),this.canvas.width,this.canvas.height);
-    for(const [key,img,slot] of [['grass',field.tile,1],['walls',field.walls,2]]){
-      if(this[key]===img)continue;
-      this[key]=img;
-      gl.activeTexture(gl.TEXTURE0+slot);
-      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,img);
+    if(this.grass!==field.tile){
+      this.grass=field.tile;
+      gl.activeTexture(gl.TEXTURE1);
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,field.tile);
     }
     gl.activeTexture(gl.TEXTURE0);
     gl.uniform2f(this.uniform('arena'),arena.width,arena.height);
