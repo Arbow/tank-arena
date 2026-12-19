@@ -76,21 +76,30 @@ export class Tracks {
   pair(a, b, age) {
     const rut = 1 - age / LIFETIME;
     const pressure = Math.max(0, 1 - age / 1.65);
-    this.add(a.x+a.nx, a.y+a.ny, b.x+b.nx, b.y+b.ny, rut, pressure, 0, a.distance);
-    this.add(a.x-a.nx, a.y-a.ny, b.x-b.nx, b.y-b.ny, rut, pressure, 0, a.distance);
+    const phase = a.distance % 4.4;
+    this.add(a.x+a.nx, a.y+a.ny, b.x+b.nx, b.y+b.ny, rut, pressure, 0, phase);
+    this.add(a.x-a.nx, a.y-a.ny, b.x-b.nx, b.y-b.ny, rut, pressure, 0, phase);
   }
 
-  prepare(state, left, top, right, bottom) {
-    // Keep one texel per world unit, anchored to whole units while panning.
-    // The guard band covers the wind grid and pressure-gradient samples.
-    const width = Math.min(this.arena.width, Math.ceil(right-left) + 32);
-    const height = Math.min(this.arena.height, Math.ceil(bottom-top) + 32);
-    const x = Math.max(0, Math.min(this.arena.width-width, Math.floor(left)-16));
-    const y = Math.max(0, Math.min(this.arena.height-height, Math.floor(top)-16));
+  prepare(state, left, top, right, bottom, overview = false) {
+    // Keep one texel per world unit in close-up and 0.5x in overview.
+    // Snap bounds to 16-unit multiples so smooth panning never reallocates the FBO.
+    const rawW = Math.ceil((right - left + 32) / 16) * 16;
+    const rawH = Math.ceil((bottom - top + 32) / 16) * 16;
+    const width = Math.min(this.arena.width, rawW);
+    const height = Math.min(this.arena.height, rawH);
+    const scale = overview ? .5 : 1;
+    const texWidth = Math.max(1, Math.ceil(width * scale));
+    const texHeight = Math.max(1, Math.ceil(height * scale));
+    const x = Math.max(0, Math.min(this.arena.width - width, Math.floor(left) - 16));
+    const y = Math.max(0, Math.min(this.arena.height - height, Math.floor(top) - 16));
     if (this.preparedTick === this.tick && x === this.x && y === this.y &&
-        width === this.width && height === this.height && !this.hasWave && !state.shockwaves.length) return;
+        width === this.width && height === this.height &&
+        texWidth === this.texWidth && texHeight === this.texHeight &&
+        !this.hasWave && !state.shockwaves.length) return;
     this.x = x; this.y = y;
     this.width = width; this.height = height;
+    this.texWidth = texWidth; this.texHeight = texHeight;
     this.preparedTick = this.tick;
     this.hasWave = state.shockwaves.length > 0;
     this.version++;
@@ -202,32 +211,42 @@ void main(){
 }`;
 
 const fs = `#version 300 es
-precision highp float;
+precision mediump float;
 in vec2 delta;
 flat in vec2 segment;
 flat in vec4 weight;
 out vec2 mask;
 void main(){
-  float t = clamp(dot(delta, segment) / max(.0001, dot(segment, segment)), 0., 1.);
+  float segLen2 = max(.0001, dot(segment, segment));
+  float t = clamp(dot(delta, segment) / segLen2, 0., 1.);
   float d = abs(length(delta - segment * t) - weight.z);
   mask = weight.xy * (1. - smoothstep(vec2(1.15, 2.), vec2(2.7, 11.), vec2(d)));
   // Subtle cross-bars follow distance travelled, never the display frame rate.
-  float link = fract((weight.w + t * length(segment)) / 4.4);
+  float link = fract((weight.w + t * sqrt(segLen2)) * (1. / 4.4));
   mask.r *= .79 + .21 * smoothstep(.18, .41, abs(link - .5));
 }`;
+
+const TRACK_RING = 3;
 
 export class TrackMap {
   constructor(gl, compile) {
     this.program = compile(gl, vs, fs);
     this.bounds = gl.getUniformLocation(this.program, 'bounds');
-    this.vao = gl.createVertexArray();
-    this.buffer = gl.createBuffer();
-    gl.bindVertexArray(this.vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
-    for (let i = 0; i < 2; i++) {
-      gl.enableVertexAttribArray(i);
-      gl.vertexAttribPointer(i, 4, gl.FLOAT, false, STRIDE*4, i*16);
-      gl.vertexAttribDivisor(i, 1);
+    this.ring = [];
+    this.ringIndex = 0;
+    for (let r = 0; r < TRACK_RING; r++) {
+      const vao = gl.createVertexArray();
+      const buffer = gl.createBuffer();
+      gl.bindVertexArray(vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      const cap = 512 * STRIDE;
+      gl.bufferData(gl.ARRAY_BUFFER, cap * 4, gl.STREAM_DRAW);
+      for (let i = 0; i < 2; i++) {
+        gl.enableVertexAttribArray(i);
+        gl.vertexAttribPointer(i, 4, gl.FLOAT, false, STRIDE * 4, i * 16);
+        gl.vertexAttribDivisor(i, 1);
+      }
+      this.ring.push({ vao, buffer, cap });
     }
     gl.bindVertexArray(null);
     this.framebuffer = gl.createFramebuffer();
@@ -243,25 +262,32 @@ export class TrackMap {
   draw(gl, tracks) {
     if (this.version === tracks.version) return;
     this.version = tracks.version;
-    const {x, y, width, height} = tracks;
+    const { x, y, width, height, texWidth, texHeight } = tracks;
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebuffer);
-    if (width !== this.width || height !== this.height) {
-      this.width = width;
-      this.height = height;
+    if (texWidth !== this.width || texHeight !== this.height) {
+      this.width = texWidth;
+      this.height = texHeight;
       gl.activeTexture(gl.TEXTURE3);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, width, height, 0, gl.RG, gl.UNSIGNED_BYTE, null);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, texWidth, texHeight, 0, gl.RG, gl.UNSIGNED_BYTE, null);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D,
         this.texture, 0);
       gl.activeTexture(gl.TEXTURE0);
     }
-    gl.viewport(0, 0, width, height);
+    gl.viewport(0, 0, texWidth, texHeight);
     gl.clearBufferfv(gl.COLOR, 0, this.clear);
     if (tracks.count) {
+      const slot = this.ring[this.ringIndex];
+      this.ringIndex = (this.ringIndex + 1) % TRACK_RING;
+      const needed = tracks.count * STRIDE;
       gl.useProgram(this.program);
       gl.uniform4f(this.bounds, x, y, width, height);
-      gl.bindVertexArray(this.vao);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
-      gl.bufferData(gl.ARRAY_BUFFER, tracks.data, gl.STREAM_DRAW, 0, tracks.count * STRIDE);
+      gl.bindVertexArray(slot.vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, slot.buffer);
+      if (needed > slot.cap) {
+        slot.cap = Math.max(needed, slot.cap * 2);
+        gl.bufferData(gl.ARRAY_BUFFER, slot.cap * 4, gl.STREAM_DRAW);
+      }
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, tracks.data, 0, needed);
       gl.enable(gl.BLEND);
       gl.blendEquation(gl.MAX);
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, tracks.count);

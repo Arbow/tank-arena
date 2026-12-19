@@ -590,7 +590,7 @@ export const field = {
     if(state.running || engine.tick===0) updateWind(this,frameDt);
     const right=left+w/s+4, bottom=top+h/sy+4;
     this.tracks.sample(engine);
-    this.tracks.prepare(state,left,top,right,bottom);
+    this.tracks.prepare(state,left,top,right,bottom,this.overview);
     if(c.ground) c.ground(this,state,left,top,w/s+4,h/sy+4,shrinkActive);
     else {
       c.fillStyle=this.grass;
