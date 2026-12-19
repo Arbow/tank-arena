@@ -793,15 +793,14 @@ function renderFrame(frameDt = GAME_CONSTANTS.DT) {
   }
 }
 
-// Run at native display refresh (60 FPS on ArkWeb). Snap 60 Hz frame deltas
-// to an exact simulation step so 1x playback never jitters 0-2-0-2 ticks.
+// Round elapsed playback time to the nearest tick. Keep the signed remainder
+// so small 60 Hz timing fluctuations don't cause skipped or doubled ticks.
 const MAX_FRAME_DT = 0.05;
 const MAX_TICKS_PER_FRAME = 12;
 function gameLoop(ts) {
   if (!state.lastFrameTs) state.lastFrameTs = ts;
-  let frameDt = Math.max(0, Math.min(MAX_FRAME_DT, (ts - state.lastFrameTs) / 1000));
+  const frameDt = Math.max(0, Math.min(MAX_FRAME_DT, (ts - state.lastFrameTs) / 1000));
   state.lastFrameTs = ts;
-  if (frameDt >= 0.013 && frameDt <= 0.0205) frameDt = GAME_CONSTANTS.DT;
 
   if (state.engine && state.running && !state.engine.finished) {
     if (state.introRemaining > 0) {
@@ -819,12 +818,12 @@ function gameLoop(ts) {
         GAME_CONSTANTS.DT * MAX_TICKS_PER_FRAME
       );
       let ticks = 0;
-      while (state.accumulator >= GAME_CONSTANTS.DT - 1e-6 && ticks < MAX_TICKS_PER_FRAME && !state.engine.finished) {
+      while (state.accumulator >= GAME_CONSTANTS.DT / 2 && ticks < MAX_TICKS_PER_FRAME && !state.engine.finished) {
         if (workerActive && !queueLength()) {
           state.accumulator = Math.min(state.accumulator, GAME_CONSTANTS.DT);
           break;
         }
-        state.accumulator = Math.max(0, state.accumulator - GAME_CONSTANTS.DT);
+        state.accumulator -= GAME_CONSTANTS.DT;
         ticks++;
         handleEvents(advanceMatch());
         updateEffects(state, GAME_CONSTANTS.DT);

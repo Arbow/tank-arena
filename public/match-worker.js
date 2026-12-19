@@ -26,7 +26,9 @@ function produce(matchId, count, batchSize = 4, firstFlush = 0) {
     batch.push({
       time,
       tick,
-      bullets,
+      // Physics mutates bullets and their trail arrays until the batch is sent.
+      // Trail points are immutable, so adjacent frames can share them.
+      bullets: bullets.map(b => ({ ...b, trail: b.trail.slice() })),
       shrinkRadius,
       finished,
       events,
