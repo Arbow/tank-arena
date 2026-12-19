@@ -1,6 +1,6 @@
 # 草原装甲战 · Tank Arena
 
-![草原装甲战实机画面，红色双炮管坦克驶过石墙，右侧炸开一团火光](docs/screenshots/grassland.jpg)
+![草原装甲战实机画面，蓝色和绿色单炮管坦克分处石墙两侧，爆炸的火光照亮草地](docs/screenshots/grassland.jpg)
 
 十辆坦克开进草原迷宫。一发炮弹撞上石墙，可能反弹到掩体后面击中对手，也可能绕回来击毁自己的坦克。
 
@@ -69,7 +69,7 @@ node benchmark.mjs --rounds 20 --map open --shrink true --bounces 8
 
 - [战场渲染](public/field.js) 使用 Sprite Stacking 分层绘制履带、车身和炮塔。车身跟随实际位移，炮管跟随开火角度。[草地、围墙、坦克和履带原画](public/art/)由 GPT Image 生成。
 - [WebGL 2 渲染器](public/batch.js) 批量绘制精灵和[爆炸粒子](public/effects.js)，不支持 WebGL 2 时回退到 Canvas 2D。
-- 观战画面锁定 **30 FPS**。[后台线程](public/match-worker.js) 运行 Bot 和[物理引擎](engine.mjs)，每秒模拟 60 步。网页对战和命令行跑分共用同一套规则。
+- 观战画面跟随浏览器刷新，目标为 **60 FPS**。[后台线程](public/match-worker.js) 运行 Bot 和[物理引擎](engine.mjs)，每秒模拟 60 步。网页对战和命令行跑分共用同一套规则。
 
 ## 版权声明与致谢
 
