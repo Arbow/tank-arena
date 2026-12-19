@@ -69,6 +69,46 @@
             <button id="btn-banner-stay" class="btn">停在本局</button>
           </div>
         </div>
+
+        <div class="sim-board plate hidden" id="sim-board" aria-live="polite">
+          <div class="sim-header">
+            <div class="sim-title-group">
+              <span class="sim-badge" id="sim-badge">极速联赛 · 进行中</span>
+              <h2 class="sim-title" id="sim-title">0 / 20 局</h2>
+            </div>
+            <div class="sim-elapsed" id="sim-elapsed">0.0s</div>
+          </div>
+
+          <div class="sim-progress-track">
+            <div class="sim-progress-fill" id="sim-progress-fill"></div>
+          </div>
+
+          <div class="sim-section">
+            <div class="sim-section-head">
+              <span>总积分榜 TOP 3</span>
+              <span class="sim-section-sub" id="sim-top-sub">实时更新</span>
+            </div>
+            <div class="sim-podium" id="sim-podium"></div>
+          </div>
+
+          <div class="sim-section sim-feed-section">
+            <div class="sim-section-head">
+              <span>各局战况</span>
+              <span class="sim-section-sub" id="sim-feed-sub">最新局置顶</span>
+            </div>
+            <div class="sim-feed" id="sim-feed"></div>
+          </div>
+
+          <div class="sim-footer">
+            <span class="sim-hint" id="sim-hint">后台独立线程演算中，画面保持流畅</span>
+            <div class="sim-actions">
+              <button id="btn-sim-stop" class="btn btn-sim-danger">停止模拟</button>
+              <button id="btn-sim-standings" class="btn hidden">查看总榜</button>
+              <button id="btn-sim-next" class="btn btn-primary hidden">继续观战</button>
+              <button id="btn-sim-close" class="btn hidden">关闭</button>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
 

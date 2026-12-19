@@ -156,6 +156,20 @@ const el = {
   winnerCountdown: document.getElementById('winner-countdown'),
   btnBannerNext: document.getElementById('btn-banner-next'),
   btnBannerStay: document.getElementById('btn-banner-stay'),
+  simBoard: document.getElementById('sim-board'),
+  simBadge: document.getElementById('sim-badge'),
+  simTitle: document.getElementById('sim-title'),
+  simElapsed: document.getElementById('sim-elapsed'),
+  simProgressFill: document.getElementById('sim-progress-fill'),
+  simTopSub: document.getElementById('sim-top-sub'),
+  simPodium: document.getElementById('sim-podium'),
+  simFeedSub: document.getElementById('sim-feed-sub'),
+  simFeed: document.getElementById('sim-feed'),
+  simHint: document.getElementById('sim-hint'),
+  btnSimStop: document.getElementById('btn-sim-stop'),
+  btnSimStandings: document.getElementById('btn-sim-standings'),
+  btnSimNext: document.getElementById('btn-sim-next'),
+  btnSimClose: document.getElementById('btn-sim-close'),
   rosterList: document.getElementById('roster-list'),
   selectedCount: document.getElementById('selected-count'),
   totalCount: document.getElementById('total-count'),
@@ -378,7 +392,7 @@ function renderRoster() {
   }
 }
 
-function renderStandings() {
+function renderStandings(includeReport = true) {
   const rows = [...state.standings.values()].sort(
     (a, b) => b.points - a.points || b.wins - a.wins || b.kills - a.kills
   );
@@ -403,7 +417,7 @@ function renderStandings() {
     el.standingsBody.appendChild(tr);
   });
 
-  if (rows.some((r) => r.matches > 0)) {
+  if (includeReport && rows.some((r) => r.matches > 0)) {
     el.reportPreview.textContent = buildMarkdownReport(rows);
   }
 }
@@ -448,7 +462,7 @@ function buildMarkdownReport(standings) {
   return lines.join('\n');
 }
 
-function recordMatchResult(summary) {
+function recordMatchResult(summary, { deferUI = false } = {}) {
   const nameById = new Map(state.bots.map((b) => [b.id, b.name]));
   for (const r of summary.results) {
     const rec = state.standings.get(r.id);
@@ -473,8 +487,10 @@ function recordMatchResult(summary) {
       rec.totalCalls += r.stats.calls;
     }
   }
-  renderRoster();
-  renderStandings();
+  if (!deferUI) {
+    renderRoster();
+    renderStandings(true);
+  }
 }
 
 function pushKillFeed(ev) {
@@ -578,9 +594,9 @@ function ensureWorker() {
 }
 
 function warmupWorker(botList) {
+  const bots = botList.map(({ id, name, color, url, loadError }) => ({ id, name, color, url, loadError }));
   try {
     const worker = ensureWorker();
-    const bots = botList.map(({ id, name, color, url, loadError }) => ({ id, name, color, url, loadError }));
     worker.postMessage({ type: 'warmup', bots, clearCache: true });
   } catch {
     // Worker unsupported; fallback path will run on main thread.
@@ -638,6 +654,8 @@ function advanceMatch() {
 
 function startNewMatch(autoStart = true) {
   cancelAutoNext();
+  if (fastSim.running) stopFastSimulation(true);
+  closeSimBoard();
   const selected = getSelectedBots();
   if (selected.length < 2) {
     showToast('请至少勾选 2 位参赛选手');
@@ -895,7 +913,241 @@ function gameLoop(ts) {
   requestAnimationFrame(gameLoop);
 }
 
-async function runFastSimulation(rounds) {
+const fastSim = {
+  id: 0,
+  running: false,
+  total: 0,
+  completed: 0,
+  dispatched: 0,
+  baseRound: 0,
+  startTs: 0,
+  timer: null,
+  fallbackTimer: null,
+  workers: [],
+  bots: null,
+  baseOptions: null,
+  maxSteps: 0,
+};
+
+function renderSimPodium() {
+  const rows = [...state.standings.values()]
+    .sort((a, b) => b.points - a.points || b.wins - a.wins || b.kills - a.kills)
+    .slice(0, 3);
+  const medals = ['🥇 #1', '🥈 #2', '🥉 #3'];
+  const totalMatches = Math.max(0, ...rows.map((r) => r.matches));
+  el.simTopSub.textContent = totalMatches > 0 ? `累计 ${totalMatches} 局` : '等待首局结算';
+
+  el.simPodium.innerHTML = '';
+  for (let i = 0; i < 3; i++) {
+    const r = rows[i];
+    const card = document.createElement('div');
+    card.className = `sim-podium-card rank-${i + 1}`;
+    if (!r || r.matches === 0) {
+      card.innerHTML = `
+        <div class="sim-podium-top">
+          <span class="sim-rank-tag">${medals[i]}</span>
+          <span class="sim-points">—</span>
+        </div>
+        <div class="sim-bot-line"><span class="sim-bot-meta">等待对局结果…</span></div>
+      `;
+    } else {
+      const rate = r.matches > 0 ? Math.round((r.wins / r.matches) * 100) : 0;
+      card.innerHTML = `
+        <div class="sim-podium-top">
+          <span class="sim-rank-tag">${medals[i]}</span>
+          <span class="sim-points">${r.points}<small>分</small></span>
+        </div>
+        <div class="sim-bot-line">
+          <span class="color-chip" style="background:${r.color}"></span>
+          <span class="sim-bot-name" style="color:${r.color}" title="${r.name}">${r.name}</span>
+        </div>
+        <div class="sim-bot-meta">胜${r.wins} · 杀${r.kills} · 胜率${rate}%</div>
+      `;
+    }
+    el.simPodium.appendChild(card);
+  }
+}
+
+function prependSimRound(roundNumber, summary) {
+  const placeholder = el.simFeed.querySelector('.sim-feed-empty');
+  if (placeholder) placeholder.remove();
+
+  const winner = summary.winnerId
+    ? summary.results.find((r) => r.id === summary.winnerId)
+    : null;
+  const runnerUp = summary.results.find((r) => r.placement === 2 && r.id !== summary.winnerId);
+  const timeoutLeader = !winner ? summary.results.find((r) => r.placement === 1 && r.alive) : null;
+
+  const row = document.createElement('div');
+  row.className = 'sim-round-row';
+
+  const noEl = document.createElement('span');
+  noEl.className = 'sim-round-no';
+  noEl.textContent = `第 ${roundNumber} 局`;
+
+  const winEl = document.createElement('div');
+  winEl.className = 'sim-round-winner';
+  if (winner) {
+    const chip = document.createElement('span');
+    chip.className = 'color-chip';
+    chip.style.background = winner.color;
+    const nameEl = document.createElement('span');
+    nameEl.className = 'sim-round-winner-name';
+    nameEl.style.color = winner.color;
+    nameEl.textContent = `🏆 ${winner.name}`;
+    nameEl.title = winner.name;
+    winEl.append(chip, nameEl);
+  } else {
+    if (timeoutLeader) {
+      const chip = document.createElement('span');
+      chip.className = 'color-chip';
+      chip.style.background = timeoutLeader.color;
+      winEl.append(chip);
+    }
+    const drawEl = document.createElement('span');
+    drawEl.className = 'sim-round-draw';
+    drawEl.textContent = timeoutLeader
+      ? `超时平局 · 领先 ${getDisplayLabel(timeoutLeader.name, 'short', false)}`
+      : '平局 · 同归于尽';
+    winEl.append(drawEl);
+  }
+
+  const metaEl = document.createElement('span');
+  metaEl.className = 'sim-round-meta';
+  const parts = [];
+  if (winner) parts.push(`${winner.kills}杀`);
+  if (runnerUp) parts.push(`亚军 ${getDisplayLabel(runnerUp.name, 'short', false)}`);
+  parts.push(`${(summary.time || 0).toFixed(1)}s`);
+  metaEl.textContent = parts.join(' · ');
+
+  row.append(noEl, winEl, metaEl);
+  el.simFeed.prepend(row);
+}
+
+function setSimControlsBusy(busy) {
+  el.btnSim20.disabled = busy;
+  el.btnSim50.disabled = busy;
+  el.btnReloadBots.disabled = busy;
+  const btnReset = document.getElementById('btn-reset-stats');
+  if (btnReset) btnReset.disabled = busy;
+}
+
+function terminateSimWorkers() {
+  for (const w of fastSim.workers) {
+    try { w.terminate(); } catch { /* ignore */ }
+  }
+  fastSim.workers.length = 0;
+}
+
+function closeSimBoard() {
+  el.simBoard.classList.add('hidden');
+}
+
+function finishFastSimulation(status) {
+  fastSim.running = false;
+  clearInterval(fastSim.timer);
+  clearTimeout(fastSim.fallbackTimer);
+  fastSim.timer = null;
+  fastSim.fallbackTimer = null;
+  terminateSimWorkers();
+  setSimControlsBusy(false);
+
+  const sec = ((performance.now() - fastSim.startTs) / 1000).toFixed(1);
+  el.simElapsed.textContent = `${sec}s`;
+  el.simBoard.classList.remove('is-done', 'is-stopped');
+  el.simBoard.classList.add(status === 'done' ? 'is-done' : 'is-stopped');
+  el.simBadge.textContent = status === 'done' ? '极速联赛 · 已完成' : '极速联赛 · 已中止';
+  el.simTitle.textContent = `${fastSim.completed} / ${fastSim.total} 局`;
+  el.simProgressFill.style.width = `${fastSim.total ? Math.round((fastSim.completed / fastSim.total) * 100) : 0}%`;
+  el.simHint.textContent =
+    status === 'done'
+      ? `已完成全部 ${fastSim.completed} 局演算（耗时 ${sec}s），战绩已计入总榜`
+      : `已中止，前 ${fastSim.completed} 局战绩已计入总榜`;
+
+  el.btnSimStop.classList.add('hidden');
+  el.btnSimStandings.classList.remove('hidden');
+  el.btnSimNext.classList.remove('hidden');
+  el.btnSimClose.classList.remove('hidden');
+
+  renderRoster();
+  renderStandings(true);
+  renderSimPodium();
+}
+
+function stopFastSimulation(silent = false) {
+  if (!fastSim.running) return;
+  fastSim.id += 1;
+  finishFastSimulation('stopped');
+  if (!silent) showToast(`已停止极速模拟（已完成 ${fastSim.completed} 局）`);
+}
+
+function dispatchNextSimRound(worker, simId) {
+  if (!fastSim.running || fastSim.id !== simId) return false;
+  if (fastSim.dispatched >= fastSim.total) return false;
+  fastSim.dispatched += 1;
+  const roundNumber = fastSim.baseRound + fastSim.dispatched;
+  const { seedBase, ...opts } = fastSim.baseOptions;
+  worker.postMessage({
+    type: 'simRunOne',
+    simId,
+    roundNumber,
+    bots: fastSim.bots,
+    options: { ...opts, seed: seedBase + roundNumber },
+    maxSteps: fastSim.maxSteps,
+  });
+  return true;
+}
+
+function handleSimRoundMessage(data, worker = null) {
+  if (!fastSim.running || data.simId !== fastSim.id) return;
+  fastSim.completed += 1;
+  const roundNumber = fastSim.baseRound + fastSim.completed;
+  state.roundNumber = roundNumber;
+  setText(el.hudRound, `第 ${state.roundNumber} 局`);
+  recordMatchResult(data.summary, { deferUI: true });
+
+  el.simTitle.textContent = `${fastSim.completed} / ${fastSim.total} 局`;
+  el.simProgressFill.style.width = `${Math.round((fastSim.completed / fastSim.total) * 100)}%`;
+  el.simFeedSub.textContent = `已完成 ${fastSim.completed} 局 · 最新置顶`;
+  renderSimPodium();
+  prependSimRound(roundNumber, data.summary);
+
+  if (fastSim.completed >= fastSim.total) {
+    const sec = ((performance.now() - fastSim.startTs) / 1000).toFixed(2);
+    finishFastSimulation('done');
+    showToast(`极速模拟 ${fastSim.total} 局完成（耗时 ${sec}s）`);
+  } else if (worker) {
+    dispatchNextSimRound(worker, data.simId);
+  }
+}
+
+function runFastSimulationFallback(simId, selected) {
+  const stepOne = () => {
+    if (!fastSim.running || fastSim.id !== simId) return;
+    if (fastSim.dispatched >= fastSim.total) return;
+    fastSim.dispatched += 1;
+    const roundNumber = fastSim.baseRound + fastSim.dispatched;
+    const entrants = selected.map((b) => ({
+      id: b.id,
+      name: b.name,
+      color: b.color,
+      runner: createSafeBotRunner(b.botExport, b),
+    }));
+    const { seedBase, ...opts } = fastSim.baseOptions;
+    const simEngine = new TankArenaEngine(entrants, { ...opts, seed: seedBase + roundNumber });
+    for (let s = 0; s < fastSim.maxSteps && !simEngine.finished; s++) {
+      simEngine.step();
+    }
+    handleSimRoundMessage({ simId, roundNumber, summary: simEngine.getSummary() });
+    if (fastSim.running && fastSim.id === simId && fastSim.completed < fastSim.total) {
+      fastSim.fallbackTimer = setTimeout(stepOne, 16);
+    }
+  };
+  fastSim.fallbackTimer = setTimeout(stepOne, 16);
+}
+
+function runFastSimulation(rounds) {
+  if (fastSim.running) return;
   const selected = getSelectedBots();
   if (selected.length < 2) {
     showToast('请至少勾选 2 位参赛选手');
@@ -906,35 +1158,88 @@ async function runFastSimulation(rounds) {
   state.running = false;
   state.introRemaining = 0;
   el.introOverlay.classList.add('hidden');
+  el.winnerBanner.classList.add('hidden');
+  document.body.classList.remove('panel-open');
   updatePlayButton();
 
-  el.btnSim20.disabled = true;
-  el.btnSim50.disabled = true;
-  const maxSteps = Math.ceil((GAME_CONSTANTS.MAX_MATCH_TIME + 2) / GAME_CONSTANTS.DT);
-  const start = performance.now();
+  const completedBefore = Math.max(0, ...[...state.standings.values()].map((r) => r.matches));
+  const baseRound = completedBefore === 0 && state.roundNumber <= 1 ? 0 : state.roundNumber;
+  const hw = navigator.hardwareConcurrency || 4;
+  const poolSize = Math.min(rounds, Math.max(2, Math.min(6, hw - 2)));
 
-  for (let i = 0; i < rounds; i++) {
-    state.roundNumber += 1;
-    const entrants = selected.map((b) => ({
-      id: b.id,
-      name: b.name,
-      color: b.color,
-      runner: createSafeBotRunner(b.botExport, b),
-    }));
-    const simEngine = new TankArenaEngine(entrants, getEngineOptions(state.roundNumber));
-    for (let s = 0; s < maxSteps && !simEngine.finished; s++) {
-      simEngine.step();
+  fastSim.id += 1;
+  const simId = fastSim.id;
+  fastSim.running = true;
+  fastSim.total = rounds;
+  fastSim.completed = 0;
+  fastSim.dispatched = 0;
+  fastSim.baseRound = baseRound;
+  fastSim.startTs = performance.now();
+  fastSim.maxSteps = Math.ceil((GAME_CONSTANTS.MAX_MATCH_TIME + 2) / GAME_CONSTANTS.DT);
+  fastSim.baseOptions = {
+    mapType: el.optMapType.value,
+    sizeMode: el.optSizeMode.value,
+    maxBounces: Number(el.optMaxBounces.value) || 12,
+    enableShrink: el.optEnableShrink.checked,
+    seedBase: Date.now(),
+  };
+  fastSim.bots = selected.map(({ id, name, color, url, loadError }) => ({
+    id,
+    name,
+    color,
+    url,
+    loadError,
+  }));
+
+  setSimControlsBusy(true);
+  el.simBoard.classList.remove('hidden', 'is-done', 'is-stopped');
+  el.simBadge.textContent = '极速联赛 · 进行中';
+  el.simTitle.textContent = `0 / ${rounds} 局`;
+  el.simElapsed.textContent = '0.0s';
+  el.simProgressFill.style.width = '0%';
+  el.simFeedSub.textContent = '最新局置顶';
+  el.simHint.textContent = `后台 ${poolSize} 线程并行演算中，画面保持流畅`;
+  el.simFeed.innerHTML = '<div class="sim-feed-empty">正在并行开赛，即将持续推送各局胜者…</div>';
+  el.btnSimStop.classList.remove('hidden');
+  el.btnSimStandings.classList.add('hidden');
+  el.btnSimNext.classList.add('hidden');
+  el.btnSimClose.classList.add('hidden');
+  renderSimPodium();
+
+  clearInterval(fastSim.timer);
+  fastSim.timer = setInterval(() => {
+    if (!fastSim.running) return;
+    el.simElapsed.textContent = `${((performance.now() - fastSim.startTs) / 1000).toFixed(1)}s`;
+  }, 100);
+
+  terminateSimWorkers();
+  try {
+    for (let i = 0; i < poolSize; i++) {
+      const worker = new Worker('/match-worker.js', { type: 'module' });
+      worker.onerror = () => {
+        if (!fastSim.running || fastSim.id !== simId) return;
+        stopFastSimulation(true);
+        showToast('极速模拟线程异常中断');
+      };
+      worker.onmessage = ({ data }) => {
+        if (!fastSim.running || data.simId !== simId) return;
+        if (data.error) {
+          stopFastSimulation(true);
+          showToast(`极速模拟出错：${data.error}`);
+          return;
+        }
+        if (data.type === 'simRound') {
+          handleSimRoundMessage(data, worker);
+        }
+      };
+      fastSim.workers.push(worker);
+      dispatchNextSimRound(worker, simId);
     }
-    recordMatchResult(simEngine.getSummary());
-    if (i % 5 === 4) {
-      await new Promise((r) => setTimeout(r, 0));
-    }
+  } catch {
+    terminateSimWorkers();
+    el.simHint.textContent = '单线程分片演算中，可随时中止';
+    runFastSimulationFallback(simId, selected);
   }
-
-  const sec = ((performance.now() - start) / 1000).toFixed(2);
-  el.btnSim20.disabled = false;
-  el.btnSim50.disabled = false;
-  showToast(`极速模拟 ${rounds} 局完成（耗时 ${sec}s）`);
 }
 
 function setSpeed(speedVal) {
@@ -954,6 +1259,8 @@ function toggleZenMode(forceVal = null) {
 }
 
 function togglePlayPause() {
+  if (fastSim.running) return;
+  closeSimBoard();
   if (!state.engine || state.engine.finished) {
     startNewMatch(true);
     return;
@@ -994,6 +1301,19 @@ function bindEvents() {
 
   el.btnSim20.addEventListener('click', () => runFastSimulation(20));
   el.btnSim50.addEventListener('click', () => runFastSimulation(50));
+  el.btnSimStop.addEventListener('click', () => stopFastSimulation(false));
+  el.btnSimClose.addEventListener('click', closeSimBoard);
+  el.btnSimNext.addEventListener('click', () => startNewMatch(true));
+  el.btnSimStandings.addEventListener('click', () => {
+    closeSimBoard();
+    document.body.classList.add('panel-open');
+    document.querySelectorAll('.tab-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.tab === 'roster');
+    });
+    document.querySelectorAll('.tab-panel').forEach((p) => {
+      p.classList.toggle('active', p.id === 'tab-roster');
+    });
+  });
 
   el.btnReloadBots.addEventListener('click', async () => {
     try {
@@ -1165,6 +1485,9 @@ function bindEvents() {
     } else if (e.code === 'Escape') {
       if (!el.promptModal.classList.contains('hidden')) {
         el.promptModal.classList.add('hidden');
+      } else if (!el.simBoard.classList.contains('hidden')) {
+        if (fastSim.running) stopFastSimulation(false);
+        else closeSimBoard();
       } else if (document.body.classList.contains('panel-open')) {
         document.body.classList.remove('panel-open');
       } else if (state.focusedBotId) {

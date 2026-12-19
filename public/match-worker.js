@@ -3,6 +3,7 @@ import { createSafeBotRunner } from '/bot-runner.mjs';
 
 // Persistent simulation worker. Caches imported bot modules across rounds
 // (keyed by cache-busted URL) and streams ticks in small batches tagged by matchId.
+// Also runs single fast-simulation matches (`simRunOne`) inside a worker pool.
 const moduleCache = new Map();
 let engine = null;
 let currentMatchId = 0;
@@ -70,8 +71,33 @@ self.onmessage = async ({ data }) => {
     }
     if (data.type === 'step') {
       produce(data.matchId, data.count, data.batchSize || 4, 0);
+      return;
+    }
+    if (data.type === 'simRunOne') {
+      const { simId, roundNumber, bots, options, maxSteps } = data;
+      const exportsList = await Promise.all(bots.map(loadBotModule));
+      const entrants = bots.map((bot, i) => ({
+        id: bot.id,
+        name: bot.name,
+        color: bot.color,
+        runner: createSafeBotRunner(exportsList[i], bot),
+      }));
+      const simEngine = new TankArenaEngine(entrants, options);
+      for (let s = 0; s < maxSteps && !simEngine.finished; s++) {
+        simEngine.step();
+      }
+      self.postMessage({
+        type: 'simRound',
+        simId,
+        roundNumber,
+        summary: simEngine.getSummary(),
+      });
     }
   } catch (error) {
-    self.postMessage({ matchId: data.matchId || currentMatchId, error: String(error) });
+    self.postMessage({
+      matchId: data.matchId || currentMatchId,
+      simId: data.simId || 0,
+      error: String(error),
+    });
   }
 };
