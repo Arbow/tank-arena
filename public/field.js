@@ -267,17 +267,17 @@ export const field = {
       await img.decode();
       art[name]=img;
     }));
-    const tile=surface(1110,1110);
-    tile.drawImage(art.grass,0,0,1110,1110);
+    const tile=surface(1024,1024);
+    tile.drawImage(art.grass,0,0,1024,1024);
     tile.fillStyle='#06476135';
-    tile.fillRect(0,0,1110,1110);
+    tile.fillRect(0,0,1024,1024);
     // Dappled shade in world space, continuous across the tile seams.
-    const light=tile.getImageData(0,0,1110,1110);
+    const light=tile.getImageData(0,0,1024,1024);
     const data=light.data;
-    const wave=2*Math.PI/1110;
-    for(let y=0;y<1110;y++) for(let x=0;x<1110;x++) {
+    const wave=2*Math.PI/1024;
+    for(let y=0;y<1024;y++) for(let x=0;x<1024;x++) {
       const u=x*wave,v=y*wave;
-      const i=(y*1110+x)*4;
+      const i=(y*1024+x)*4;
       const noise=Math.sin(2*u+v+Math.sin(4*v))+.8*Math.cos(3*v-u)+.4*Math.sin(6*u-4*v);
       const sun=clamp(noise*.43,-.65,.52);
       data[i]*=1+sun*.88;
@@ -294,7 +294,7 @@ export const field = {
     crater.fillRect(0,0,96,96);
     this.crater=crater.canvas;
     this.grass=tile.createPattern(tile.canvas,'repeat');
-    this.grass.setTransform(new DOMMatrix().scale(1/3));
+    this.grass.setTransform(new DOMMatrix().scale(370/1024));
     const tread=surface(160,33);
     tread.drawImage(art.tread,0,134,2172,441,0,0,160,33);
     art.wheels=tread.canvas;
