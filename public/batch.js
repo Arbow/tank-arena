@@ -1,3 +1,5 @@
+import {TrackMap} from './tracks.js';
+
 // Orthographic sprite batch. A single mipmapped texture atlas holds immutable
 // stack slices, particle sprites, labels and a padded white block for solid quads.
 const ATLAS = 2048, CAPACITY = 8192, RING = 3;
@@ -41,12 +43,22 @@ const terrainVS = `#version 300 es
 uniform vec4 projection;
 uniform vec4 grid;
 uniform float gust;
+uniform sampler2D contact;
+uniform vec4 contactRect;
+out vec2 contactUV;
+out vec2 push;
 out vec2 tex;
 out vec3 wind;
 void main(){
   vec2 cell = vec2(gl_VertexID / 2, gl_InstanceID + gl_VertexID % 2);
   tex = grid.xy + cell * grid.z;
   gl_Position = vec4(tex * projection.xy + projection.zw, 0., 1.);
+  // Grass on the shoulders bends away from the compressed strip.
+  vec2 uv = (tex - contactRect.xy) / contactRect.zw;
+  contactUV = uv;
+  vec2 dx = vec2(4. / contactRect.z, 0.), dy = vec2(0., 4. / contactRect.w);
+  push = vec2(texture(contact, uv-dx).g - texture(contact, uv+dx).g,
+              texture(contact, uv-dy).g - texture(contact, uv+dy).g);
   float drift = dot(tex, vec2(.029, .046));
   float bend = .29 + .19 * sin(drift) + .12 * sin(dot(tex, vec2(.072, -.045)));
   if(gust > 0.){
@@ -65,7 +77,9 @@ const terrainFS = `#version 300 es
 precision highp float;
 in vec2 tex;
 in vec3 wind;
-uniform sampler2D grass, blades;
+in vec2 push;
+in vec2 contactUV;
+uniform sampler2D grass, blades, contact;
 uniform vec2 arena;
 uniform vec4 settings;
 uniform vec2 detail;
@@ -81,17 +95,25 @@ vec2 foliage(vec2 p, float bend){
 
 void main(){
   vec3 ground = texture(grass, tex / 370.).rgb;
-  vec2 p = vec2(tex.x, wind.z);
-  vec2 leaf = foliage(p, wind.x);
+  bool outside = any(lessThan(tex, vec2(0.))) || any(greaterThan(tex, arena));
+  vec2 track = texture(contact, contactUV).rg;
+  if(outside) track = vec2(0.);
+  float pressed = max(track.g, .54 * track.r);
+  vec2 p = vec2(tex.x, wind.z - 2.3 * push.y);
+  float bend = wind.x * (1. - pressed) + 5. * push.x;
+  vec2 leaf = foliage(p, bend);
   // At map scale only the silhouettes of the taller grass resolve.
-  if(detail.x == 0.) leaf += foliage(p + vec2(65., 4.), wind.x * .82);
+  if(detail.x == 0.) leaf += foliage(p + vec2(65., 4.), bend * .82);
   // Preserve flowers and stones on the underlying tile.
   float meadow = smoothstep(.0, .105, ground.g - max(ground.r, ground.b));
   float shine = wind.y;
   vec3 lit = vec3(.36, .30, .07) * (leaf.g * (.49 + shine) + .18 * shine);
   vec3 shade = vec3(.205, .255, .09) * leaf.r * (1. - .44 * shine);
-  ground += (lit - shade) * meadow * detail.y;
-  if(any(lessThan(tex, vec2(0.))) || any(greaterThan(tex, arena)))
+  // Expose warm stubble first. The two darker ruts outlast the flattened blades.
+  ground += (lit - shade) * meadow * detail.y * (1. - pressed);
+  ground = mix(ground, vec3(.82, .67, .29), .43 * track.g * meadow);
+  ground = mix(ground, vec3(.155, .12, .055), (.37 - .095 * leaf.g) * track.r);
+  if(outside)
     ground = mix(ground, vec3(.035, .11, .16), .63);
   if(settings.w > 0.) ground = mix(ground, vec3(.07, .145, .30), .65);
   if(settings.z > 0.){
@@ -177,6 +199,8 @@ export class SpriteBatch {
       grid: gl.getUniformLocation(this.terrainProg, 'grid'),
       gust: gl.getUniformLocation(this.terrainProg, 'gust'),
       detail: gl.getUniformLocation(this.terrainProg, 'detail'),
+      contactRect: gl.getUniformLocation(this.terrainProg, 'contactRect'),
+      contact: gl.getUniformLocation(this.terrainProg, 'contact'),
       blades: gl.getUniformLocation(this.terrainProg, 'blades'),
       grass: gl.getUniformLocation(this.terrainProg, 'grass'),
       arena: gl.getUniformLocation(this.terrainProg, 'arena'),
@@ -250,7 +274,9 @@ export class SpriteBatch {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
 
+    this.trackMap = new TrackMap(gl, compileProgram);
     gl.useProgram(this.terrainProg);
+    gl.uniform1i(this.tLoc.contact, 3);
     gl.uniform1i(this.tLoc.blades, 2);
     gl.uniform1i(this.tLoc.grass, 1);
     gl.useProgram(this.spriteProg);
@@ -287,6 +313,7 @@ export class SpriteBatch {
     const gl = this.gl, engine = state.engine;
     const { arena } = engine;
     const vw = this.canvas.width, vh = this.canvas.height;
+    this.trackMap.draw(gl, field.tracks);
     gl.viewport(0, 0, vw, vh);
     if (this.grass !== field.tile) {
       this.grass = field.tile;
@@ -307,6 +334,8 @@ export class SpriteBatch {
     gl.uniform4f(this.tLoc.projection, 2 * this.a / vw, -2 * this.d / vh, 2 * this.e / vw - 1, 1 - 2 * this.f / vh);
     gl.uniform4f(this.tLoc.grid, x, y, step, field.windTime);
     gl.uniform1f(this.tLoc.gust, field.gust);
+    const tracks = field.tracks;
+    gl.uniform4f(this.tLoc.contactRect, tracks.x, tracks.y, tracks.width, tracks.height);
     gl.uniform2f(this.tLoc.detail, Math.max(0, Math.log2(2 / this.d)), Math.min(1, this.d * .7));
     gl.uniform2f(this.tLoc.arena, arena.width, arena.height);
     gl.uniform4f(
@@ -391,33 +420,6 @@ export class SpriteBatch {
     data[j + 20] = r;            data[j + 21] = g;            data[j + 22] = b;  data[j + 23] = opacity;
     data[j + 24] = x0 + hc;      data[j + 25] = y0 + hd;      data[j + 26] = u;  data[j + 27] = v1;
     data[j + 28] = r;            data[j + 29] = g;            data[j + 30] = b;  data[j + 31] = opacity;
-  }
-
-  rotatedRect(cx, cy, lx, ly, w, h, cs, sn, colorHex, alphaScale) {
-    if (this.count === CAPACITY) this.flush();
-    const col = rgba(colorHex);
-    const alpha = col[3] * this.globalAlpha * alphaScale;
-    const opacity = this.globalCompositeOperation === 'lighter' ? 0 : alpha;
-    const r = col[0] * alpha, g = col[1] * alpha, b = col[2] * alpha;
-    // Transform local basis (cs, sn) and (-sn, cs) through current matrix.
-    const a = this.a, tb = this.b, c = this.c, d = this.d;
-    const ex = this.e + cx * a + cy * c;
-    const ey = this.f + cx * tb + cy * d;
-    const ux = a * cs + c * sn, uy = tb * cs + d * sn;
-    const vx = -a * sn + c * cs, vy = -tb * sn + d * cs;
-    const x0 = ex + lx * ux + ly * vx;
-    const y0 = ey + lx * uy + ly * vy;
-    const wx = w * ux, wy = w * uy, hx = h * vx, hy = h * vy;
-    const data = this.data;
-    const j = this.count++ * 32;
-    data[j]      = x0;           data[j + 1]  = y0;           data[j + 2]  = 8; data[j + 3]  = 8;
-    data[j + 4]  = r;            data[j + 5]  = g;            data[j + 6]  = b; data[j + 7]  = opacity;
-    data[j + 8]  = x0 + wx;      data[j + 9]  = y0 + wy;      data[j + 10] = 8; data[j + 11] = 8;
-    data[j + 12] = r;            data[j + 13] = g;            data[j + 14] = b; data[j + 15] = opacity;
-    data[j + 16] = x0 + wx + hx; data[j + 17] = y0 + wy + hy; data[j + 18] = 8; data[j + 19] = 8;
-    data[j + 20] = r;            data[j + 21] = g;            data[j + 22] = b; data[j + 23] = opacity;
-    data[j + 24] = x0 + hx;      data[j + 25] = y0 + hy;      data[j + 26] = 8; data[j + 27] = 8;
-    data[j + 28] = r;            data[j + 29] = g;            data[j + 30] = b; data[j + 31] = opacity;
   }
 
   fillRect(x, y, w, h) { this.quad(x, y, w, h, 8, 8, 0, 0, rgba(this.fillStyle)); }

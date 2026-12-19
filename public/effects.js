@@ -1,3 +1,4 @@
+import {blastRadius} from './tracks.js';
 // Visual events never feed back into engine state.
 const pitch = .72;
 const random = (lo,hi) => lo+Math.random()*(hi-lo);
@@ -162,7 +163,7 @@ function drawBlast(c,f) {
     const u=unit((t-i*.075)/.63);
     if(!u || u===1) continue;
     c.globalAlpha=.85*(1-u);
-    const r=10+56*(1-(1-u)**2);
+    const r=blastRadius(u);
     c.drawImage(ring,-r,-r*pitch,r*2,r*2*pitch);
   }
   c.globalCompositeOperation='lighter';

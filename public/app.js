@@ -826,6 +826,7 @@ function gameLoop(ts) {
         state.accumulator -= GAME_CONSTANTS.DT;
         ticks++;
         handleEvents(advanceMatch());
+        field.tracks.sample(state.engine);
         updateEffects(state, GAME_CONSTANTS.DT);
       }
     }

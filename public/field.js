@@ -1,3 +1,5 @@
+import {GAME_CONSTANTS} from '/engine.mjs';
+import {Tracks} from './tracks.js';
 import {drawEffects} from './effects.js';
 // Coordinates remain in engine units. Height is measured along screen -Y.
 const pitch = .72;
@@ -15,13 +17,17 @@ function surface(w,h) {
   return canvas.getContext('2d');
 }
 
-// The top and bottom rows of tank.png have different centres of rotation.
+// Hull and turret have separate pivots and share the blue team-color mask.
 function slice(color, turret, shade) {
   const c = surface(turret ? 160 : 144, turret ? 64 : 96);
   c.imageSmoothingQuality="high";
   const {width:w, height:h} = c.canvas;
-  if (turret) c.drawImage(art.tank,111,797,1034,410,0,0,w,h);
-  else c.drawImage(art.tank,26,62,1180,626,0,0,w,h);
+  if (turret) {
+    // Keep the turret and its mounting brackets. Center one reinforced barrel
+    // from the source sheet in the second half of the slice.
+    c.drawImage(art.tank,111,797,511,410,0,0,80,64);
+    c.drawImage(art.tank,591,899,546,108,80,20,80,24);
+  } else c.drawImage(art.hull,8,34,1514,956,0,0,w,h);
   c.fillStyle = color;
   c.fillRect(0,0,1,1);
   const im = c.getImageData(0,0,w,h);
@@ -41,22 +47,99 @@ function slice(color, turret, shade) {
   return c.canvas;
 }
 
+// Extrude only the silhouette below the deck. Lights, vents and livery
+// belong to one surface, even when looking straight at the nose or rear.
+function chassisLayer(deck,steel) {
+  const c=surface(deck.width,deck.height);
+  c.drawImage(deck,0,0);
+  c.globalCompositeOperation='source-in';
+  c.fillStyle=steel;
+  c.fillRect(0,0,deck.width,deck.height);
+  return c.canvas;
+}
+
+// A single vertical rear plate, projected between the track ends.
+function rearPlate() {
+  const c=surface(60,18);
+  c.fillStyle='#0d101b';
+  c.fillRect(0,0,60,15);
+  c.fillRect(5,15,50,3);
+  c.fillStyle='#575966';
+  c.fillRect(2,1,56,11);
+  c.fillStyle='#353744';
+  c.fillRect(2,3,56,9);
+  c.fillRect(7,12,46,3);
+  c.fillStyle='#1a1d2c';
+  c.fillRect(15,4,30,7);
+  c.fillStyle='#454958';
+  c.fillRect(17,5,26,4);
+  for(const x of [6,50]) {
+    c.fillStyle='#11121e';
+    c.fillRect(x,5,5,6);
+    c.fillStyle='#96949a';
+    c.fillRect(x,5,4,3);
+  }
+  return c.canvas;
+}
+
 function tankParts(t) {
   if (!parts.has(t.color)) {
-    const hull = [0,.48,.83,1.18].map(s=>slice(t.color,false,s));
+    const deck=slice(t.color,false,1.03);
+    if(!art.chassis) {
+      art.chassis=['#080a11','#242632','#414451'].map(color=>chassisLayer(deck,color));
+    }
+    const hull=[...art.chassis,deck];
     const gun = [0,.57,.85,1.18].map(s=>slice(t.color,true,s));
     parts.set(t.color,{hull,gun});
   }
   return parts.get(t.color);
 }
 
-function drawTank(c,t,heading=t.angle) {
+const gunScale=.91;
+function drawGun(c,img,bodyOnly=false) {
+  c.drawImage(img,0,0,80,64,-22,-16,40,32);
+  // The tank stack is in half units. Share the engine's muzzle radius.
+  if(!bodyOnly) c.drawImage(img,80,0,80,64,16,-16,2*GAME_CONSTANTS.BARREL_LEN/gunScale-16,32);
+}
+
+// Bake padded masks once. All teams share the same silhouettes.
+function shadowStamp(img,blur,turret=false) {
+  const ink=surface(224,176);
+  if(turret) {
+    ink.translate(112,88);
+    ink.scale(2*gunScale,2*gunScale);
+    drawGun(ink,img);
+  } else ink.drawImage(img,40,40);
+  const c=surface(224,176);
+  c.filter='blur('+blur+'px)';
+  c.drawImage(ink.canvas,0,0);
+  c.filter='none';
+  c.globalCompositeOperation='source-in';
+  c.fillStyle='#07171c';
+  c.fillRect(0,0,224,176);
+  return c.canvas;
+}
+
+function shadowPart(c,img,x,y,angle,opacity) {
+  c.save();
+  c.globalAlpha=opacity;
+  c.translate(x,y);
+  c.rotate(angle);
+  c.drawImage(img,-28,-22,56,44);
+  c.restore();
+}
+
+function drawTank(c,t,heading=t.angle,field) {
   const {hull,gun}=tankParts(t);
   const hullAngle=heading;
   // Stack the shared slices directly on the visible canvas. Transferring a
   // freshly rotated offscreen texture for each moving tank stalls ArkWeb.
   c.save();
   c.translate(t.x,t.y);
+  shadowPart(c,art.gunShadow,4,6,t.angle,.23);
+  shadowPart(c,art.hullShadow,2,3.3,heading,.42);
+  shadowPart(c,art.contactShadow,.1,.58,heading,.68);
+  c.save();
   c.scale(.5,.5/pitch);
   function layer(img,z,x=0,y=0,size=1,bodyOnly=false) {
     c.save();
@@ -64,18 +147,9 @@ function drawTank(c,t,heading=t.angle) {
     c.scale(size,pitch*size);
     c.rotate(img.width===144 ? hullAngle : t.angle);
     if (img.width===144) c.drawImage(img,-36,-24,72,48);
-    else {
-      c.drawImage(img,0,0,80,64,-22,-16,40,32);
-      // Keep the muzzle at the engine's 22-unit spawn radius.
-      if (!bodyOnly) c.drawImage(img,80,0,80,64,18,-16,44/size-18,32);
-    }
+    else drawGun(c,img,bodyOnly);
     c.restore();
   }
-  // Project both silhouettes onto grass, then build tread, deck and turret.
-  c.globalAlpha=.48;
-  layer(hull[0],0,3,5,1.05);
-  layer(gun[0],0,5,7,.91);
-  c.globalAlpha=1;
   layer(hull[0],0,0,0,.94);
   layer(hull[1],3,0,0,.96);
   layer(hull[1],6);
@@ -85,20 +159,138 @@ function drawTank(c,t,heading=t.angle) {
   if(Math.abs(cs)>.06) {
     const side=Math.sign(cs)*23;
     c.save();
-    c.translate(-sn*side,cs*side*pitch-10);
+    c.translate(-sn*side,cs*side*pitch-12);
     c.transform(cs,sn*pitch,0,1,0,0);
     c.imageSmoothingEnabled=true;
-    c.drawImage(art.wheels,-32,0,64,11);
+    c.drawImage(art.wheels,-33,0,66,13);
+    c.restore();
+  }
+  if(sn<-.06) {
+    c.save();
+    c.translate(-34.5*cs,-34.5*sn*pitch-10);
+    c.transform(-sn,cs*pitch,0,1,0,0);
+    c.drawImage(art.rear,-14,0,28,8);
     c.restore();
   }
   layer(hull[3],11);
+  c.restore();
+  if(field && !field.overview) drawTips(c,t,cs,sn,field.tallGrass);
+  c.scale(.5,.5/pitch);
   c.globalAlpha=.58;
-  layer(gun[0],11,1,1,.91,true);
+  layer(gun[0],11,1,1,gunScale,true);
   c.globalAlpha=1;
-  layer(gun[0],12,0,0,.91,true);
-  layer(gun[1],14,0,0,.91,true);
-  layer(gun[2],16.5,0,0,.91);
-  layer(gun[3],18,0,0,.91);
+  layer(gun[0],12,0,0,gunScale,true);
+  layer(gun[1],14,0,0,gunScale,true);
+  layer(gun[2],16.5,0,0,gunScale);
+  layer(gun[3],18,0,0,gunScale);
+  c.restore();
+}
+
+// Sparse clumps anchored to the same world-space tile as the terrain.
+// Sample its local shade once so sunlit and shaded grass meet the tracks.
+function makeGrassSprites(tile) {
+  const sample=surface(128,128);
+  sample.drawImage(tile,0,0,128,128);
+  art.groundColors=sample.getImageData(0,0,128,128).data;
+  const colors=[
+    ['#142f21','#356228','#70922c'],
+    ['#213c1e','#56862b','#a1ba34'],
+    ['#364c1e','#80a22c','#ceda54'],
+    ['#12232c','#1b3b39','#3c6351'],
+  ];
+  art.clumps=colors.map(palette=>{
+    const c=surface(12,16);
+    for(const [x,h,lean] of [[2,10,-2],[5,16,2],[8,12,3]]) {
+      for(let i=0;i<h;i++) {
+        const k=i/h;
+        c.globalAlpha=Math.min(1,k*3);
+        c.fillStyle=palette[k>.77?2:k>.34?1:0];
+        c.fillRect(x+Math.round(lean*k*k),15-i,k>.7?1:2,1);
+      }
+    }
+    return c.canvas;
+  });
+}
+
+// Sparse, stationary tufts. A root belongs to a terrain cell for the whole
+// round, including the frames before a tank arrives and after it leaves.
+const grassCell=12;
+function plantGrass(arena) {
+  const cols=Math.ceil(arena.width/grassCell), rows=Math.ceil(arena.height/grassCell);
+  const roots=new Array(cols*rows);
+  let seed=3917;
+  const random=()=>{
+    seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+    return seed/4294967296;
+  };
+  for(let j=0;j<rows;j++) for(let i=0;i<cols;i++) {
+    const x=(i+random())*grassCell,y=(j+random())*grassCell;
+    if(x>=arena.width || y>=arena.height || random()>.52) continue;
+    const k=4*((Math.floor(y*128/370)&127)*128+(Math.floor(x*128/370)&127));
+    const g=art.groundColors[k+1];
+    if(g-Math.max(art.groundColors[k],art.groundColors[k+2])<22) continue;
+    roots[j*cols+i]={x,y,h:3.4+random()*1.7,flip:random()<.5?1:-1,
+      shade:g<114?0:g<170?1:2,pressure:0};
+  }
+  return {cols,rows,roots};
+}
+
+function drawMeadow(c,field,left,top,right,bottom,night) {
+  const grass=field.tallGrass;
+  const {roots,cols,rows}=grass;
+  const x0=Math.max(0,Math.floor((left-6)/grassCell)),x1=Math.min(cols,Math.ceil((right+6)/grassCell));
+  const y0=Math.max(0,Math.floor(top/grassCell)),y1=Math.min(rows,Math.ceil((bottom+6)/grassCell));
+  grass.x0=x0; grass.x1=x1; grass.y0=y0; grass.y1=y1;
+  for(let j=y0;j<y1;j++) for(let i=x0;i<x1;i++) {
+    const root=roots[j*cols+i];
+    if(root) root.pressure=0;
+  }
+  field.tracks.pressGrass(grass,grassCell);
+  c.save();
+  for(let j=y0;j<y1;j++) for(let i=x0;i<x1;i++) {
+    const root=roots[j*cols+i];
+    if(!root) continue;
+    const {x,y,pressure}=root;
+    const height=root.h*(1-.84*pressure);
+    const lean=field.gust ? .9+field.gust*1.8*Math.sin(.054*x-.026*y-field.windTime*2.35) : .9;
+    root.height=height;
+    root.lean=lean;
+    root.sprite=art.clumps[night?3:root.shade];
+    c.globalAlpha=.48*(1-pressure);
+    c.save();
+    c.transform(root.flip,0,-lean/height,1,x,y);
+    c.drawImage(root.sprite,-1.65,-height,3.3,height);
+    c.restore();
+  }
+  c.restore();
+}
+
+// Restore only the tips actually crossing the foreground edge. The lower
+// blades remain under the cast shadow. Never draw stems over wheel hubs.
+function drawTips(c,t,cs,sn,grass) {
+  const {cols,roots,x0,x1,y0,y1}=grass;
+  const ax=Math.abs(cs),ay=Math.abs(sn),half=16*ax+11.6*ay;
+  const first=Math.max(x0,Math.floor((t.x-half)/grassCell));
+  const last=Math.min(x1,Math.ceil((t.x+half)/grassCell));
+  c.save();
+  for(let j=Math.max(y0,Math.floor((t.y-20)/grassCell));j<y1 && j*grassCell<t.y+26;j++) {
+    for(let i=first;i<last;i++) {
+      const root=roots[j*cols+i];
+      if(!root || root.height<2) continue;
+      const dx=root.x-t.x;
+      if(Math.abs(dx)>=half) continue;
+      const edge=Math.min(ay>.001?(16-Math.sign(sn)*cs*dx)/ay:Infinity,
+                          ax>.001?(11.6+Math.sign(cs)*sn*dx)/ax:Infinity);
+      const gap=root.y-t.y-edge;
+      if(gap<=0 || gap>=root.height || Math.abs(cs*edge-sn*dx)<6) continue;
+      const tip=Math.min(root.height-gap,1.35);
+      c.globalAlpha=.48*(1-root.pressure)*Math.min(1,gap/2,root.height-gap,half-Math.abs(dx));
+      c.save();
+      c.transform(root.flip,0,-root.lean/root.height,1,dx,root.y-t.y);
+      c.drawImage(root.sprite,0,0,12,16*tip/root.height,-1.65,-gap-tip,3.3,tip);
+      c.restore();
+    }
+  }
   c.restore();
 }
 
@@ -136,20 +328,20 @@ function buildWallData(arena) {
     const count=Math.ceil(length/137);
     return {
       vertical,x,y,spanLen,length,count,tileSpan:length/count,
+      depth:Math.max(y1,y2),
       minX:x-14, maxX:(vertical?x:x+spanLen)+18,
       minY:y-20, maxY:(vertical?y+spanLen:y)+18,
     };
-  });
+  }).sort((a,b)=>a.depth-b.depth);
 }
 
-function drawWalls(c, wallData, left, top, right, bottom, night) {
-  const visible = [];
+function drawWallBases(c, wallData, visible, left, top, right, bottom, night) {
+  visible.length = 0;
   for (const w of wallData) {
     if (w.maxX < left || w.minX > right || w.maxY < top || w.minY > bottom) continue;
     visible.push(w);
   }
   if (!visible.length) return;
-  const sprites = night ? art.wallSprites.night : art.wallSprites.day;
   const layers = [
     [-4.5, -3.5, 17, '#08233044'],
     [-3.5, -2.5, 13, '#10232988'],
@@ -162,8 +354,15 @@ function drawWalls(c, wallData, left, top, right, bottom, night) {
       else c.fillRect(w.x + ox, w.y + oy, w.spanLen + thick, thick);
     }
   }
-  // Draw front masonry faces and vertical end caps first so top caps meet cleanly over them.
-  for (const w of visible) {
+}
+
+// Merge walls and tanks by ground depth. A wall in front must cover both
+// the tracks and the tank's shadow. Keep faces below caps at wall junctions.
+function drawMasonry(c, visible, start, depth, sprites) {
+  let end = start;
+  while (end < visible.length && visible[end].depth <= depth) end++;
+  for (let j = start; j < end; j++) {
+    const w = visible[j];
     if (w.vertical) {
       c.drawImage(sprites.end, w.x - 5, w.y + w.spanLen - 6, 10, 11);
     } else {
@@ -172,7 +371,8 @@ function drawWalls(c, wallData, left, top, right, bottom, night) {
       }
     }
   }
-  for (const w of visible) {
+  for (let j = start; j < end; j++) {
+    const w = visible[j];
     if (w.vertical) {
       c.save();
       c.translate(w.x, w.y - 11);
@@ -187,6 +387,7 @@ function drawWalls(c, wallData, left, top, right, bottom, night) {
       }
     }
   }
+  return end;
 }
 
 function camera(field,engine,focus,w,h,frameDt=1/60) {
@@ -197,12 +398,9 @@ function camera(field,engine,focus,w,h,frameDt=1/60) {
   if(fresh || !target) {
     if(fresh) {
       field.wallData=buildWallData(arena);
+      field.tallGrass=plantGrass(arena);
       field.radarBg=buildRadarBg(arena);
       field.arena=arena;
-      field.marks=[];
-      field.markHead=0;
-      field.last=new Map();
-      field.headings=new Map();
     }
     // Prefer a group of opponents at spawn over empty corners of the map.
     const score=t=>live.reduce((s,u)=>s+Math.exp(-Math.hypot(t.x-u.x,t.y-u.y)/145),0);
@@ -287,12 +485,14 @@ function updateWind(field, dt) {
 
 export const field = {
   overview:false,
+  tracks:new Tracks(),
+  visibleWalls:[],
   windTime:0,
   gustStart:1.5,
   gustLength:5,
   gust:0,
   async load() {
-    await Promise.all(['grass','tank','wall','tread'].map(async name=>{
+    await Promise.all(['grass','tank','hull','wall','tread'].map(async name=>{
       const img=new Image();
       img.src='/art/'+name+'.png';
       await img.decode();
@@ -317,6 +517,15 @@ export const field = {
     }
     tile.putImageData(light,0,0);
     this.tile=tile.canvas;
+    makeGrassSprites(this.tile);
+    const dust=surface(48,48);
+    const puff=dust.createRadialGradient(24,24,0,24,24,24);
+    puff.addColorStop(0,'#ebc577');
+    puff.addColorStop(.55,'#dcaf6388');
+    puff.addColorStop(1,'#c69c5200');
+    dust.fillStyle=puff;
+    dust.fillRect(0,0,48,48);
+    this.dust=dust.canvas;
     const crater=surface(96,96);
     const burn=crater.createRadialGradient(48,48,5,48,48,48);
     burn.addColorStop(0,'#1b1716e0');
@@ -326,10 +535,17 @@ export const field = {
     this.crater=crater.canvas;
     this.grass=tile.createPattern(tile.canvas,'repeat');
     this.grass.setTransform(new DOMMatrix().scale(370/1024));
-    const tread=surface(160,33);
-    tread.drawImage(art.tread,0,134,2172,441,0,0,160,33);
+    // Join the outer three wheels on each end, preserving both track curves.
+    const tread=surface(160,42);
+    tread.drawImage(art.tread,0,134,856,441,0,0,81,42);
+    tread.drawImage(art.tread,1346,134,826,441,81,0,79,42);
     art.wheels=tread.canvas;
+    art.rear=rearPlate();
     art.wallSprites=makeWallSprites();
+    const {hull,gun}=tankParts({color:'#ffb82e'});
+    art.contactShadow=shadowStamp(hull[0],3.6);
+    art.hullShadow=shadowStamp(hull[0],8.5);
+    art.gunShadow=shadowStamp(gun[0],11,true);
     const badge=document.querySelector('#badge').getContext('2d');
     badge.scale(3,3*pitch);
     drawTank(badge,{x:15,y:26,angle:-.35,color:'#ffb82e'});
@@ -341,6 +557,11 @@ export const field = {
     // doesn't require reading back and tinting the source art mid-frame.
     if(this.arena!==engine.arena) {
       if(c.region) {
+        c.region(art.rear);
+        c.region(art.contactShadow);
+        c.region(art.hullShadow);
+        c.region(art.gunShadow);
+        for(const clump of art.clumps) c.region(clump);
         for(const set of [art.wallSprites.day, art.wallSprites.night]) {
           c.region(set.top); c.region(set.face); c.region(set.end);
         }
@@ -367,6 +588,9 @@ export const field = {
     c.scale(s,sy);
     const left=x-w/s/2-2,top=y-h/sy/2-2;
     if(state.running || engine.tick===0) updateWind(this,frameDt);
+    const right=left+w/s+4, bottom=top+h/sy+4;
+    this.tracks.sample(engine);
+    this.tracks.prepare(state,left,top,right,bottom);
     if(c.ground) c.ground(this,state,left,top,w/s+4,h/sy+4,shrinkActive);
     else {
       c.fillStyle=this.grass;
@@ -376,60 +600,9 @@ export const field = {
       c.rect(left,top,w/s+4,h/sy+4);
       c.rect(0,0,arena.width,arena.height);
       c.fill('evenodd');
+      this.tracks.drawCanvas(c);
     }
-    // Parallel tracks persist briefly in the grass.
-    for(const t of engine.tanks) if(t.alive) {
-      // Only the chassis follows displacement. The gun uses the exact
-      // engine angle, including while stopped or turning in place.
-      const prev=this.headings.get(t.id);
-      let a=prev?.a ?? t.angle;
-      if(prev && engine.time>prev.time) {
-        const dx=t.x-prev.x,dy=t.y-prev.y;
-        if(Math.hypot(dx,dy)>.1) {
-          const diff=Math.atan2(dy,dx)-a;
-          // Pick the nearer track direction so reversing doesn't flip the hull.
-          const turn=Math.atan2(Math.sin(2*diff),Math.cos(2*diff))/2;
-          a+=turn*(1-Math.exp(-7*(engine.time-prev.time)));
-        }
-      }
-      this.headings.set(t.id,{x:t.x,y:t.y,a,time:engine.time});
-      const last=this.last.get(t.id);
-      if(!last || Math.hypot(t.x-last.x,t.y-last.y)>4) {
-        const mark={x:t.x,y:t.y,a,cs:Math.cos(a),sn:Math.sin(a),time:engine.time};
-        this.last.set(t.id,mark);
-        this.marks.push(mark);
-      }
-    }
-    const cutoff=engine.time-3;
-    while(this.markHead<this.marks.length && this.marks[this.markHead].time<cutoff) this.markHead++;
-    if(this.markHead>=128 && this.markHead*2>=this.marks.length) {
-      this.marks=this.marks.slice(this.markHead);
-      this.markHead=0;
-    }
-    const right=left+w/s+4, bottom=top+h/sy+4;
-    const minX=left-16, maxX=right+16, minY=top-16, maxY=bottom+16;
-    c.fillStyle='#382d14';
-    if(c.rotatedRect) {
-      for(let i=this.markHead;i<this.marks.length;i++) {
-        const m=this.marks[i];
-        if(m.x<minX || m.x>maxX || m.y<minY || m.y>maxY) continue;
-        const alpha=.26*(1-(engine.time-m.time)/3);
-        c.rotatedRect(m.x,m.y,-3,-11,5,4,m.cs,m.sn,'#382d14',alpha);
-        c.rotatedRect(m.x,m.y,-3,7,5,4,m.cs,m.sn,'#382d14',alpha);
-      }
-    } else {
-      for(let i=this.markHead;i<this.marks.length;i++) {
-        const m=this.marks[i];
-        if(m.x<minX || m.x>maxX || m.y<minY || m.y>maxY) continue;
-        c.save();
-        c.globalAlpha=.26*(1-(engine.time-m.time)/3);
-        c.translate(m.x,m.y);
-        c.rotate(m.a);
-        c.fillRect(-3,-11,5,4);
-        c.fillRect(-3,7,5,4);
-        c.restore();
-      }
-    }
+    if(!this.overview) drawMeadow(c,this,left,top,right,bottom,state.theme==='neon');
     for(const t of state.wrecks) {
       if(t.x<left-30 || t.x>right+30 || t.y<top-30 || t.y>bottom+30) continue;
       c.drawImage(this.crater,t.x-27,t.y-27,54,54);
@@ -438,7 +611,8 @@ export const field = {
       c.fillStyle='#12254ca6';
       c.fillRect(left,top,w/s+4,h/sy+4);
     }
-    drawWalls(c,this.wallData,left,top,right,bottom,state.theme==='neon');
+    if(!this.overview) this.tracks.drawDust(c,this.dust,engine.time,left,top,right,bottom);
+    drawWallBases(c,this.wallData,this.visibleWalls,left,top,right,bottom,state.theme==='neon');
     if(radar.canvas.hidden!==this.overview) radar.canvas.hidden=this.overview;
     if(!this.overview && (this.mapArena!==arena || engine.time-this.mapTime>=.05)) {
       map(this,engine);
@@ -449,7 +623,10 @@ export const field = {
   units(c,state,label) {
     const {engine,focusedBotId}=state;
     const live=engine.tanks.filter(t=>t.alive && Math.abs(t.x-this.x)<c.canvas.width/(2*this.scale)+90 && Math.abs(t.y-this.y)<c.canvas.height/(2*this.sy)+65).sort((a,b)=>a.y-b.y);
+    const sprites=state.theme==='neon'?art.wallSprites.night:art.wallSprites.day;
+    let wallIndex=0;
     for(const t of live) {
+      wallIndex=drawMasonry(c,this.visibleWalls,wallIndex,t.y,sprites);
       if(t.id===focusedBotId || t.outsideTimer>0) {
         c.strokeStyle=t.outsideTimer>0?'#ff5836':'#ffef95';
         c.lineWidth=1.2;
@@ -458,8 +635,10 @@ export const field = {
         c.stroke();
       }
       if(Math.abs(t.x-this.x)>c.canvas.width/(2*this.scale)+40 || Math.abs(t.y-this.y)>c.canvas.height/(2*this.sy)+60) continue;
-      drawTank(c,t,this.headings.get(t.id).a);
+      const heading=this.tracks.poses.get(t.id).a;
+      drawTank(c,t,heading,this);
     }
+    drawMasonry(c,this.visibleWalls,wallIndex,Infinity,sprites);
     c.scale(1,1/pitch);
     drawEffects(c,state,this);
     const dpr=this.dpr||1;
