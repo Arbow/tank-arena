@@ -817,10 +817,10 @@ html[data-theme="neon"] .badge-ready {
 .brand small {color:var(--primary);letter-spacing:3px;font:bold 10px monospace;letter-spacing:4px}
 .tools {right:22px;top:21px;display:flex;padding:6px;gap:5px}
 .hud-left,.controls-bar {left:50%;transform:translateX(-50%);flex-wrap:nowrap}
-.hud-left {top:22px;padding:12px 4px;gap:0}
+.hud-left {top:22px;padding:12px 4px;gap:0;contain:layout style}
 .hud-pill {border:0;border-radius:0;background:none;font-size:14px;padding:2px 15px}
 .hud-pill+.hud-pill {border-left:2px solid #53615b}
-#hud-time {color:#ffd360;font:bold 16px monospace;min-width:80px;text-align:center}
+#hud-time {color:#ffd360;font:bold 16px monospace;font-variant-numeric:tabular-nums;min-width:80px;text-align:center}
 #hud-alive {color:#b5ef9a}
 #hud-focus-pill {position:absolute;top:58px;left:50%;transform:translateX(-50%);background:#152320df;padding:5px 10px}
 .kill-feed {right:22px;top:90px;flex-direction:column;align-items:end;gap:12px;pointer-events:none}

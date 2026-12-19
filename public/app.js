@@ -28,6 +28,8 @@ class SoundFX {
   constructor() {
     this.enabled = true;
     this.ctx = null;
+    this.lastFireTs = 0;
+    this.lastBounceTs = 0;
   }
 
   _ensureCtx() {
@@ -60,10 +62,16 @@ class SoundFX {
   }
 
   fire() {
+    const now = performance.now();
+    if (now - this.lastFireTs < 30) return;
+    this.lastFireTs = now;
     this.playTone(420, 0.08, 'triangle', 0.04, 150);
   }
 
   bounce() {
+    const now = performance.now();
+    if (now - this.lastBounceTs < 45) return;
+    this.lastBounceTs = now;
     this.playTone(760, 0.045, 'sine', 0.025, 480);
   }
 

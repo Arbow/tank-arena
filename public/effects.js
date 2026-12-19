@@ -54,7 +54,14 @@ export function updateEffects(state,dt) {
     p.angle+=p.spin*dt;
   }
   for(const key of ['particles','shockwaves','muzzleFlashes']) {
-    state[key]=state[key].filter(f=>(f.life-=dt)>0);
+    const list=state[key];
+    if(!list.length) continue;
+    let w=0;
+    for(let i=0;i<list.length;i++) {
+      const f=list[i];
+      if((f.life-=dt)>0) list[w++]=f;
+    }
+    list.length=w;
   }
 }
 
@@ -86,6 +93,17 @@ function stamp(glow) {
   return canvas;
 }
 const halo=stamp(true), smoke=stamp(false);
+const ring=(()=>{
+  const canvas=document.createElement('canvas');
+  canvas.width=canvas.height=128;
+  const c=canvas.getContext('2d');
+  c.strokeStyle='#fffab9';
+  c.lineWidth=1.4;
+  c.beginPath();
+  c.arc(64,64,60,0,tau);
+  c.stroke();
+  return canvas;
+})();
 function glow(c,x,y,r) {
   c.drawImage(halo,x-r,y-r,r*2,r*2);
 }
@@ -140,16 +158,12 @@ function drawBlast(c,f) {
   c.save();
   c.translate(f.x,f.y*pitch);
   // Ground-level pressure wave and reflected light on the grass.
-  c.lineWidth=.48;
-  c.strokeStyle='#fffab9';
   for(let i=0;i<2;i++) {
     const u=unit((t-i*.075)/.63);
     if(!u || u===1) continue;
     c.globalAlpha=.85*(1-u);
     const r=10+56*(1-(1-u)**2);
-    c.beginPath();
-    c.ellipse(0,0,r,r*pitch,0,0,tau);
-    c.stroke();
+    c.drawImage(ring,-r,-r*pitch,r*2,r*2*pitch);
   }
   c.globalCompositeOperation='lighter';
   c.globalAlpha=unit(1-t/.68);

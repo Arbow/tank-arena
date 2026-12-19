@@ -5,6 +5,7 @@ const art = {};
 const parts = new Map();
 const view = document.querySelector('#view');
 const radar = document.querySelector('#radar').getContext('2d');
+const arenaCanvas = document.querySelector('#arena-canvas');
 const clamp = (v, low, high) => Math.max(low, Math.min(v,high));
 
 function surface(w,h) {
@@ -196,8 +197,10 @@ function camera(field,engine,focus,w,h,frameDt=1/60) {
   if(fresh || !target) {
     if(fresh) {
       field.wallData=buildWallData(arena);
+      field.radarBg=buildRadarBg(arena);
       field.arena=arena;
       field.marks=[];
+      field.markHead=0;
       field.last=new Map();
       field.headings=new Map();
     }
@@ -230,25 +233,34 @@ function camera(field,engine,focus,w,h,frameDt=1/60) {
   if(view.textContent!==title) view.textContent=title;
 }
 
+function buildRadarBg(arena) {
+  const c = surface(320, 204);
+  c.setTransform(320 / arena.width, 0, 0, 204 / arena.height, 0, 0);
+  c.fillStyle = '#243731';
+  c.fillRect(0, 0, arena.width, arena.height);
+  c.strokeStyle = '#849572';
+  c.lineWidth = 6;
+  c.beginPath();
+  for (const w of arena.walls) {
+    c.moveTo(w.x1, w.y1);
+    c.lineTo(w.x2, w.y2);
+  }
+  c.stroke();
+  return c.canvas;
+}
+
 function map(field, engine) {
   const {arena,tanks}=engine;
   const c=radar;
+  c.setTransform(1,0,0,1,0,0);
+  c.drawImage(field.radarBg,0,0);
   c.setTransform(320/arena.width,0,0,204/arena.height,0,0);
-  c.fillStyle='#243731';
-  c.fillRect(0,0,arena.width,arena.height);
-  c.strokeStyle='#849572';
-  c.lineWidth=6;
-  c.beginPath();
-  for(const w of arena.walls) {
-    c.moveTo(w.x1,w.y1);
-    c.lineTo(w.x2,w.y2);
-  }
-  c.stroke();
-  const {width,height}=document.querySelector('#arena-canvas');
+  const {width,height}=arenaCanvas;
   const w=width/field.scale,h=height/field.sy;
   c.fillStyle='#ffffbb22';
   c.fillRect(field.x-w/2,field.y-h/2,w,h);
   c.strokeStyle='#ffedbe';
+  c.lineWidth=6;
   c.strokeRect(field.x-w/2,field.y-h/2,w,h);
   for(const t of tanks) if(t.alive) {
     c.fillStyle='#fffbde';
@@ -363,26 +375,45 @@ export const field = {
       this.headings.set(t.id,{x:t.x,y:t.y,a,time:engine.time});
       const last=this.last.get(t.id);
       if(!last || Math.hypot(t.x-last.x,t.y-last.y)>4) {
-        const mark={x:t.x,y:t.y,a,time:engine.time};
+        const mark={x:t.x,y:t.y,a,cs:Math.cos(a),sn:Math.sin(a),time:engine.time};
         this.last.set(t.id,mark);
         this.marks.push(mark);
       }
     }
-    while(this.marks[0]?.time<engine.time-3) this.marks.shift();
-    c.fillStyle='#382d14';
-    for(const m of this.marks) {
-      c.save();
-      c.globalAlpha=.26*(1-(engine.time-m.time)/3);
-      c.translate(m.x,m.y);
-      c.rotate(m.a);
-      c.fillRect(-3,-11,5,4);
-      c.fillRect(-3,7,5,4);
-      c.restore();
-    }
-    for(const t of state.wrecks) {
-      c.drawImage(this.crater,t.x-27,t.y-27,54,54);
+    const cutoff=engine.time-3;
+    while(this.markHead<this.marks.length && this.marks[this.markHead].time<cutoff) this.markHead++;
+    if(this.markHead>=128 && this.markHead*2>=this.marks.length) {
+      this.marks=this.marks.slice(this.markHead);
+      this.markHead=0;
     }
     const right=left+w/s+4, bottom=top+h/sy+4;
+    const minX=left-16, maxX=right+16, minY=top-16, maxY=bottom+16;
+    c.fillStyle='#382d14';
+    if(c.rotatedRect) {
+      for(let i=this.markHead;i<this.marks.length;i++) {
+        const m=this.marks[i];
+        if(m.x<minX || m.x>maxX || m.y<minY || m.y>maxY) continue;
+        const alpha=.26*(1-(engine.time-m.time)/3);
+        c.rotatedRect(m.x,m.y,-3,-11,5,4,m.cs,m.sn,'#382d14',alpha);
+        c.rotatedRect(m.x,m.y,-3,7,5,4,m.cs,m.sn,'#382d14',alpha);
+      }
+    } else {
+      for(let i=this.markHead;i<this.marks.length;i++) {
+        const m=this.marks[i];
+        if(m.x<minX || m.x>maxX || m.y<minY || m.y>maxY) continue;
+        c.save();
+        c.globalAlpha=.26*(1-(engine.time-m.time)/3);
+        c.translate(m.x,m.y);
+        c.rotate(m.a);
+        c.fillRect(-3,-11,5,4);
+        c.fillRect(-3,7,5,4);
+        c.restore();
+      }
+    }
+    for(const t of state.wrecks) {
+      if(t.x<left-30 || t.x>right+30 || t.y<top-30 || t.y>bottom+30) continue;
+      c.drawImage(this.crater,t.x-27,t.y-27,54,54);
+    }
     if(!c.ground && state.theme==='neon') {
       c.fillStyle='#12254ca6';
       c.fillRect(left,top,w/s+4,h/sy+4);

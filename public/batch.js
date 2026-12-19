@@ -189,7 +189,9 @@ export class SpriteBatch {
     this.count = 0;
     this.atlasDirty = false;
     this.resetAtlas();
-    this.stack = [];
+    this.matStack = new Float64Array(64 * 7);
+    this.opStack = new Uint8Array(64);
+    this.sp = 0;
     this.globalAlpha = 1;
     this.globalCompositeOperation = 'source-over';
     this.a = this.d = 1;
@@ -277,10 +279,19 @@ export class SpriteBatch {
   }
 
   save() {
-    this.stack.push([this.a, this.b, this.c, this.d, this.e, this.f, this.globalAlpha, this.globalCompositeOperation]);
+    const p = this.sp * 7;
+    const s = this.matStack;
+    s[p] = this.a; s[p + 1] = this.b; s[p + 2] = this.c; s[p + 3] = this.d;
+    s[p + 4] = this.e; s[p + 5] = this.f; s[p + 6] = this.globalAlpha;
+    this.opStack[this.sp++] = this.globalCompositeOperation === 'lighter' ? 1 : 0;
   }
   restore() {
-    [this.a, this.b, this.c, this.d, this.e, this.f, this.globalAlpha, this.globalCompositeOperation] = this.stack.pop();
+    const idx = --this.sp;
+    const p = idx * 7;
+    const s = this.matStack;
+    this.a = s[p]; this.b = s[p + 1]; this.c = s[p + 2]; this.d = s[p + 3];
+    this.e = s[p + 4]; this.f = s[p + 5]; this.globalAlpha = s[p + 6];
+    this.globalCompositeOperation = this.opStack[idx] ? 'lighter' : 'source-over';
   }
   translate(x, y) { this.e += this.a * x + this.c * y; this.f += this.b * x + this.d * y; }
   scale(x, y) { this.a *= x; this.b *= x; this.c *= y; this.d *= y; }
@@ -298,18 +309,50 @@ export class SpriteBatch {
   quad(x, y, w, h, u, v, sw, sh, rgba) {
     if (this.count === CAPACITY) this.flush();
     const data = this.data;
-    let j = this.count++ * 32;
+    const j = this.count++ * 32;
     const alpha = rgba[3] * this.globalAlpha;
     const opacity = this.globalCompositeOperation === 'lighter' ? 0 : alpha;
-    const X = this.e + x * this.a + y * this.c, Y = this.f + x * this.b + y * this.d;
-    for (let i = 0; i < 4; i++) {
-      const dx = i === 1 || i === 2, dy = i >= 2;
-      data[j++] = X + (dx ? w * this.a : 0) + (dy ? h * this.c : 0);
-      data[j++] = Y + (dx ? w * this.b : 0) + (dy ? h * this.d : 0);
-      data[j++] = u + (dx ? sw : 0); data[j++] = v + (dy ? sh : 0);
-      data[j++] = rgba[0] * alpha; data[j++] = rgba[1] * alpha;
-      data[j++] = rgba[2] * alpha; data[j++] = opacity;
-    }
+    const r = rgba[0] * alpha, g = rgba[1] * alpha, b = rgba[2] * alpha;
+    const a = this.a, tb = this.b, c = this.c, d = this.d;
+    const x0 = this.e + x * a + y * c;
+    const y0 = this.f + x * tb + y * d;
+    const wa = w * a, wb = w * tb, hc = h * c, hd = h * d;
+    const u1 = u + sw, v1 = v + sh;
+    data[j]      = x0;           data[j + 1]  = y0;           data[j + 2]  = u;  data[j + 3]  = v;
+    data[j + 4]  = r;            data[j + 5]  = g;            data[j + 6]  = b;  data[j + 7]  = opacity;
+    data[j + 8]  = x0 + wa;      data[j + 9]  = y0 + wb;      data[j + 10] = u1; data[j + 11] = v;
+    data[j + 12] = r;            data[j + 13] = g;            data[j + 14] = b;  data[j + 15] = opacity;
+    data[j + 16] = x0 + wa + hc; data[j + 17] = y0 + wb + hd; data[j + 18] = u1; data[j + 19] = v1;
+    data[j + 20] = r;            data[j + 21] = g;            data[j + 22] = b;  data[j + 23] = opacity;
+    data[j + 24] = x0 + hc;      data[j + 25] = y0 + hd;      data[j + 26] = u;  data[j + 27] = v1;
+    data[j + 28] = r;            data[j + 29] = g;            data[j + 30] = b;  data[j + 31] = opacity;
+  }
+
+  rotatedRect(cx, cy, lx, ly, w, h, cs, sn, colorHex, alphaScale) {
+    if (this.count === CAPACITY) this.flush();
+    const col = rgba(colorHex);
+    const alpha = col[3] * this.globalAlpha * alphaScale;
+    const opacity = this.globalCompositeOperation === 'lighter' ? 0 : alpha;
+    const r = col[0] * alpha, g = col[1] * alpha, b = col[2] * alpha;
+    // Transform local basis (cs, sn) and (-sn, cs) through current matrix.
+    const a = this.a, tb = this.b, c = this.c, d = this.d;
+    const ex = this.e + cx * a + cy * c;
+    const ey = this.f + cx * tb + cy * d;
+    const ux = a * cs + c * sn, uy = tb * cs + d * sn;
+    const vx = -a * sn + c * cs, vy = -tb * sn + d * cs;
+    const x0 = ex + lx * ux + ly * vx;
+    const y0 = ey + lx * uy + ly * vy;
+    const wx = w * ux, wy = w * uy, hx = h * vx, hy = h * vy;
+    const data = this.data;
+    const j = this.count++ * 32;
+    data[j]      = x0;           data[j + 1]  = y0;           data[j + 2]  = 8; data[j + 3]  = 8;
+    data[j + 4]  = r;            data[j + 5]  = g;            data[j + 6]  = b; data[j + 7]  = opacity;
+    data[j + 8]  = x0 + wx;      data[j + 9]  = y0 + wy;      data[j + 10] = 8; data[j + 11] = 8;
+    data[j + 12] = r;            data[j + 13] = g;            data[j + 14] = b; data[j + 15] = opacity;
+    data[j + 16] = x0 + wx + hx; data[j + 17] = y0 + wy + hy; data[j + 18] = 8; data[j + 19] = 8;
+    data[j + 20] = r;            data[j + 21] = g;            data[j + 22] = b; data[j + 23] = opacity;
+    data[j + 24] = x0 + hx;      data[j + 25] = y0 + hy;      data[j + 26] = 8; data[j + 27] = 8;
+    data[j + 28] = r;            data[j + 29] = g;            data[j + 30] = b; data[j + 31] = opacity;
   }
 
   fillRect(x, y, w, h) { this.quad(x, y, w, h, 8, 8, 0, 0, rgba(this.fillStyle)); }
@@ -373,9 +416,26 @@ export class SpriteBatch {
   line(x, y, X, Y) {
     const dx = X - x, dy = Y - y, len = Math.hypot(dx, dy);
     if (!len) return;
-    this.save();
-    this.transform(dx / len, dy / len, -dy / len, dx / len, x, y);
-    this.quad(0, -this.lineWidth / 2, len, this.lineWidth, 8, 8, 0, 0, rgba(this.strokeStyle));
-    this.restore();
+    const nx = (-dy / len) * (this.lineWidth * 0.5);
+    const ny = (dx / len) * (this.lineWidth * 0.5);
+    if (this.count === CAPACITY) this.flush();
+    const col = rgba(this.strokeStyle);
+    const alpha = col[3] * this.globalAlpha;
+    const opacity = this.globalCompositeOperation === 'lighter' ? 0 : alpha;
+    const r = col[0] * alpha, g = col[1] * alpha, b = col[2] * alpha;
+    const a = this.a, tb = this.b, c = this.c, d = this.d, e = this.e, f = this.f;
+    const ax = e + x * a + y * c, ay = f + x * tb + y * d;
+    const bx = e + X * a + Y * c, by = f + X * tb + Y * d;
+    const ox = nx * a + ny * c, oy = nx * tb + ny * d;
+    const data = this.data;
+    const j = this.count++ * 32;
+    data[j]      = ax - ox; data[j + 1]  = ay - oy; data[j + 2]  = 8; data[j + 3]  = 8;
+    data[j + 4]  = r;       data[j + 5]  = g;       data[j + 6]  = b; data[j + 7]  = opacity;
+    data[j + 8]  = bx - ox; data[j + 9]  = by - oy; data[j + 10] = 8; data[j + 11] = 8;
+    data[j + 12] = r;       data[j + 13] = g;       data[j + 14] = b; data[j + 15] = opacity;
+    data[j + 16] = bx + ox; data[j + 17] = by + oy; data[j + 18] = 8; data[j + 19] = 8;
+    data[j + 20] = r;       data[j + 21] = g;       data[j + 22] = b; data[j + 23] = opacity;
+    data[j + 24] = ax + ox; data[j + 25] = ay + oy; data[j + 26] = 8; data[j + 27] = 8;
+    data[j + 28] = r;       data[j + 29] = g;       data[j + 30] = b; data[j + 31] = opacity;
   }
 }
