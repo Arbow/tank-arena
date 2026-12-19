@@ -73,8 +73,8 @@ async function serveFile(res, filePath, noStore = false) {
   }
 }
 
-async function listBots() {
-  const entries = await fs.readdir(BOTS_DIR, { withFileTypes: true });
+async function listBots(botsDir) {
+  const entries = await fs.readdir(botsDir, { withFileTypes: true });
   const jsFiles = entries
     .filter((entry) => entry.isFile() && entry.name.endsWith('.js'))
     .map((entry) => entry.name);
@@ -90,7 +90,7 @@ async function listBots() {
 
   const bots = [];
   for (const file of jsFiles) {
-    const stat = await fs.stat(path.join(BOTS_DIR, file));
+    const stat = await fs.stat(path.join(botsDir, file));
     bots.push({
       file,
       url: `/bots/${encodeURIComponent(file)}`,
@@ -114,14 +114,20 @@ async function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
   return JSON.parse(text || '{}');
 }
 
-export function createArenaServer() {
+export function createArenaServer({ botsDir = BOTS_DIR, reportsDir = REPORTS_DIR, localOnly = false } = {}) {
   return http.createServer(async (req, res) => {
     try {
+      if (localOnly) {
+        const host = '127.0.0.1:' + req.socket.localPort;
+        if (req.headers.host !== host || (req.headers.origin && req.headers.origin !== 'http://' + host)) {
+          return sendError(res, 403, '仅允许本地应用访问');
+        }
+      }
       const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
       const pathname = decodeURIComponent(urlObj.pathname);
 
       if (req.method === 'GET' && pathname === '/api/bots') {
-        const bots = await listBots();
+        const bots = await listBots(botsDir);
         return sendJson(res, 200, { ok: true, bots });
       }
 
@@ -136,7 +142,7 @@ export function createArenaServer() {
         if (!markdown.trim()) {
           return sendError(res, 400, '战报内容不能为空');
         }
-        await fs.mkdir(REPORTS_DIR, { recursive: true });
+        await fs.mkdir(reportsDir, { recursive: true });
         const now = new Date();
         const pad = (n) => String(n).padStart(2, '0');
         const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
@@ -144,8 +150,8 @@ export function createArenaServer() {
         const safeName = rawName && /^[\w.\-\u4e00-\u9fa5]+\.md$/i.test(rawName)
           ? rawName
           : `report-${stamp}.md`;
-        const targetPath = path.join(REPORTS_DIR, safeName);
-        if (!isSubPath(REPORTS_DIR, targetPath)) {
+        const targetPath = path.join(reportsDir, safeName);
+        if (!isSubPath(reportsDir, targetPath)) {
           return sendError(res, 400, '非法文件名');
         }
         await fs.writeFile(targetPath, markdown, 'utf8');
@@ -166,8 +172,8 @@ export function createArenaServer() {
 
       if (req.method === 'GET' && pathname.startsWith('/bots/')) {
         const relFile = pathname.slice('/bots/'.length);
-        const targetPath = path.resolve(BOTS_DIR, relFile);
-        if (!isSubPath(BOTS_DIR, targetPath) || !targetPath.endsWith('.js')) {
+        const targetPath = path.resolve(botsDir, relFile);
+        if (!isSubPath(botsDir, targetPath) || !targetPath.endsWith('.js')) {
           return sendError(res, 403, '禁止访问的路径');
         }
         return serveFile(res, targetPath, true);

@@ -6,7 +6,28 @@
 
 这是一个可以**观战、写策略、批量跑分**的像素风 AI 竞技场。内置 [10 份 JavaScript 策略](bots/)，每辆坦克都在本地自主决定如何移动、转向和开火。运行对局无需模型 API、密钥或额外依赖。
 
-## 开始观战
+## 桌面版
+
+在 [Releases](https://github.com/Arbow/tank-arena/releases) 下载对应平台的版本。桌面版内置 Electron，无需另装 Node.js 或手动启动服务。
+
+| 平台 | 文件 | 使用方式 |
+| --- | --- | --- |
+| Windows x64 | `*-win-x64.exe` | 双击运行便携版 |
+| macOS Apple 芯片 | `*-mac-arm64.dmg` | 打开后将 Tank Arena 拖入应用程序 |
+| macOS Intel | `*-mac-x64.dmg` | 打开后将 Tank Arena 拖入应用程序 |
+
+Windows 版未使用发布者证书签名，macOS 版使用本地临时签名，未经 Apple 公证。系统可能提示无法验证开发者。
+
+在「竞技场」菜单中打开 Bot 目录或战报目录。启动时会补齐缺少的内置 Bot，保留同名文件中的本地修改。添加策略后按 `R` 重载。
+
+### 构建和发布
+
+在 Windows 或 macOS 上使用 Node.js 24，运行 `npm ci` 安装依赖，`npm start` 启动开发版，`npm run dist` 将本机平台的发行包输出到 `dist/`。
+
+- **试构建** 在 GitHub 的 Actions → Desktop Release 中选择 Run workflow。三种发行包分别保存在当次运行的 Artifacts 中。
+- **正式发布** 推送形如 `v1.0.0` 的版本标签。工作流从标签读取版本号，在三个平台构建并启动游戏。全部通过后才创建 GitHub Release，附上发行包和 `SHA256SUMS.txt`。
+
+## 浏览器版
 
 安装 [Node.js](https://nodejs.org/)，在项目根目录运行以下命令。
 

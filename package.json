@@ -1,0 +1,36 @@
+{
+  "name": "tank-arena",
+  "productName": "Tank Arena",
+  "version": "1.0.0",
+  "description": "草原装甲战 · 像素风 AI 坦克竞技场",
+  "author": "Tank Arena contributors",
+  "license": "MIT",
+  "type": "module",
+  "main": "desktop/main.mjs",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test",
+    "dist": "electron-builder --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "io.github.arbow.tankarena",
+    "artifactName": "Tank-Arena-${version}-${os}-${arch}.${ext}",
+    "files": [
+      "desktop/*.mjs",
+      "server.mjs",
+      "engine.mjs",
+      "bot-runner.mjs",
+      "PROMPT.md",
+      "LICENSE",
+      "README.md",
+      "public/**/*",
+      "bots/*.js"
+    ],
+    "win": { "target": "portable" },
+    "mac": { "target": "dmg", "category": "public.app-category.games", "identity": "-", "hardenedRuntime": false }
+  }
+}

@@ -1,0 +1,77 @@
+name: Desktop Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-latest, platform: win, arch: x64, ext: exe }
+          - { runner: macos-latest, platform: mac, arch: arm64, ext: dmg }
+          - { runner: macos-15-intel, platform: mac, arch: x64, ext: dmg }
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - name: Set app version from release tag
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          npm pkg set "version=${GITHUB_REF_NAME#v}"
+      - run: npm run dist -- --${{ matrix.platform }} --${{ matrix.arch }}
+      - name: Start packaged game and simulate a match
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            "dist/win-unpacked/Tank Arena.exe" --smoke-test
+          else
+            dist/mac*/"Tank Arena.app/Contents/MacOS/Tank Arena" --smoke-test
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tank-arena-${{ matrix.platform }}-${{ matrix.arch }}
+          path: dist/*.${{ matrix.ext }}
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tank-arena-*
+          merge-multiple: true
+          path: packages
+      - name: Publish all three packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd packages
+          test "$(find . -type f | wc -l)" -eq 3
+          sha256sum *.exe *.dmg > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" *.exe *.dmg SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+            --title "Tank Arena $GITHUB_REF_NAME"

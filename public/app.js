@@ -1121,6 +1121,7 @@ function bindEvents() {
 async function init() {
   bindEvents();
   await Promise.all([loadBots(false), field.load()]);
+  el.btnPlayPause.disabled = false;
   startNewMatch(false);
   requestAnimationFrame(gameLoop);
 }
