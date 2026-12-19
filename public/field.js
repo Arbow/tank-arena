@@ -270,8 +270,27 @@ function map(field, engine) {
   }
 }
 
+// Run on the spectator clock, independent of simulation speed and round changes.
+function updateWind(field, dt) {
+  field.windTime += dt;
+  const age = field.windTime - field.gustStart;
+  if (age >= field.gustLength) {
+    field.gust = 0;
+    field.gustStart = field.windTime + 6 + Math.random() * 4;
+    field.gustLength = 4 + Math.random() * 2;
+    return;
+  }
+  // Take 1.4 seconds to gather and a little longer to settle.
+  const edge = clamp(Math.min(age / 1.4, (field.gustLength - age) / 1.8), 0, 1);
+  field.gust = edge * edge * (3 - 2 * edge);
+}
+
 export const field = {
   overview:false,
+  windTime:0,
+  gustStart:1.5,
+  gustLength:5,
+  gust:0,
   async load() {
     await Promise.all(['grass','tank','wall','tread'].map(async name=>{
       const img=new Image();
@@ -347,6 +366,7 @@ export const field = {
     c.translate(Math.round(w/2-x*s),Math.round(h/2-y*sy));
     c.scale(s,sy);
     const left=x-w/s/2-2,top=y-h/sy/2-2;
+    if(state.running || engine.tick===0) updateWind(this,frameDt);
     if(c.ground) c.ground(this,state,left,top,w/s+4,h/sy+4,shrinkActive);
     else {
       c.fillStyle=this.grass;

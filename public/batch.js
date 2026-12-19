@@ -2,24 +2,95 @@
 // stack slices, particle sprites, labels and a padded white block for solid quads.
 const ATLAS = 2048, CAPACITY = 8192, RING = 3;
 
+// A repeatable sheet of pixel blades. Each 16px row has a clear gutter so
+// independently bending the tips never pulls the next row across its roots.
+// R stores shade, G stores sunlit edges. Both are zero between the blades.
+function bladeTexture() {
+  const pixels = new Uint8Array(256 * 256 * 2);
+  let seed = 7253;
+  const random = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  for (let row = 0; row < 256; row += 16) {
+    for (let x = 0; x < 256; x += 2) {
+      const root = 10 + Math.floor(random() * 5);
+      const height = Math.min(root, 6 + Math.floor(random() * 7));
+      const lean = random() * 3 - 1.5;
+      const base = x + Math.floor(random() * 3);
+      const light = random();
+      for (let j = 0; j < height; j++) {
+        const h = j / height;
+        const xx = base + Math.round(lean * h * h);
+        const width = h < .68 ? 2 : 1;
+        for (let k = 0; k < width; k++) {
+          const i = ((row + root - j) * 256 + ((xx + k) & 255)) * 2;
+          const value = light + h * .28 - .68 - k * .11;
+          pixels[i] = Math.max(0, -value * 250);
+          pixels[i + 1] = Math.max(0, value * 345);
+        }
+      }
+    }
+  }
+  return pixels;
+}
+
+// One instanced triangle strip per grid row. Evaluate the gusts at grid
+// vertices in world space so neither the pattern nor the wind follows the camera.
 const terrainVS = `#version 300 es
-in vec2 position, uv;
+uniform vec4 projection;
+uniform vec4 grid;
+uniform float gust;
 out vec2 tex;
-uniform vec2 viewport;
+out vec3 wind;
 void main(){
-  gl_Position = vec4(position / viewport * vec2(2., -2.) + vec2(-1., 1.), 0., 1.);
-  tex = uv;
+  vec2 cell = vec2(gl_VertexID / 2, gl_InstanceID + gl_VertexID % 2);
+  tex = grid.xy + cell * grid.z;
+  gl_Position = vec4(tex * projection.xy + projection.zw, 0., 1.);
+  float drift = dot(tex, vec2(.029, .046));
+  float bend = .29 + .19 * sin(drift) + .12 * sin(dot(tex, vec2(.072, -.045)));
+  if(gust > 0.){
+    float t = grid.w;
+    float curl = sin(drift - t * .87);
+    float front = sin(dot(tex, vec2(.054, -.026)) - t * 2.35 + curl * 1.45);
+    float ripple = sin(dot(tex, vec2(.105, .052)) - t * 3.7 + curl);
+    bend = mix(bend, .38 + .53 * front + .21 * ripple + .16 * curl, gust);
+  }
+  // Break up the straight rows without sliding the roots over the soil.
+  float uneven = 1.3 * sin(dot(tex, vec2(.14, .056))) + .9 * sin(dot(tex, vec2(-.22, .075)));
+  wind = vec3(6.3 * bend, smoothstep(.25, 1.1, bend), tex.y * .76 + uneven);
 }`;
 
 const terrainFS = `#version 300 es
 precision highp float;
 in vec2 tex;
-uniform sampler2D grass;
+in vec3 wind;
+uniform sampler2D grass, blades;
 uniform vec2 arena;
 uniform vec4 settings;
+uniform vec2 detail;
 out vec4 pixel;
+
+// Two overlapping rows of grass in the same opaque pass as the ground.
+// Explicit LOD keeps the wrap at each root from bleeding across mip levels.
+vec2 foliage(vec2 p, float bend){
+  float h = max(0., .73 - fract(p.y / 8.)) * 1.42;
+  p.x -= bend * h * (.44 + .56 * h);
+  return textureLod(blades, p / 128., detail.x).rg;
+}
+
 void main(){
   vec3 ground = texture(grass, tex / 370.).rgb;
+  vec2 p = vec2(tex.x, wind.z);
+  vec2 leaf = foliage(p, wind.x);
+  // At map scale only the silhouettes of the taller grass resolve.
+  if(detail.x == 0.) leaf += foliage(p + vec2(65., 4.), wind.x * .82);
+  // Preserve flowers and stones on the underlying tile.
+  float meadow = smoothstep(.0, .105, ground.g - max(ground.r, ground.b));
+  float shine = wind.y;
+  vec3 lit = vec3(.36, .30, .07) * (leaf.g * (.49 + shine) + .18 * shine);
+  vec3 shade = vec3(.205, .255, .09) * leaf.r * (1. - .44 * shine);
+  ground += (lit - shade) * meadow * detail.y;
   if(any(lessThan(tex, vec2(0.))) || any(greaterThan(tex, arena)))
     ground = mix(ground, vec3(.035, .11, .16), .63);
   if(settings.w > 0.) ground = mix(ground, vec3(.07, .145, .30), .65);
@@ -102,7 +173,11 @@ export class SpriteBatch {
     this.terrainProg = compileProgram(gl, terrainVS, terrainFS);
     this.spriteProg = compileProgram(gl, spriteVS, spriteFS);
     this.tLoc = {
-      viewport: gl.getUniformLocation(this.terrainProg, 'viewport'),
+      projection: gl.getUniformLocation(this.terrainProg, 'projection'),
+      grid: gl.getUniformLocation(this.terrainProg, 'grid'),
+      gust: gl.getUniformLocation(this.terrainProg, 'gust'),
+      detail: gl.getUniformLocation(this.terrainProg, 'detail'),
+      blades: gl.getUniformLocation(this.terrainProg, 'blades'),
       grass: gl.getUniformLocation(this.terrainProg, 'grass'),
       arena: gl.getUniformLocation(this.terrainProg, 'arena'),
       settings: gl.getUniformLocation(this.terrainProg, 'settings'),
@@ -112,19 +187,7 @@ export class SpriteBatch {
       atlas: gl.getUniformLocation(this.spriteProg, 'atlas'),
     };
 
-    // Dedicated VAO + VBO for the fullscreen terrain quad (never stalls sprite VBOs).
-    this.terrainData = new Float32Array(16);
     this.terrainVAO = gl.createVertexArray();
-    this.terrainVBO = gl.createBuffer();
-    gl.bindVertexArray(this.terrainVAO);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.terrainVBO);
-    gl.bufferData(gl.ARRAY_BUFFER, this.terrainData.byteLength, gl.STREAM_DRAW);
-    const tPos = gl.getAttribLocation(this.terrainProg, 'position');
-    const tUv = gl.getAttribLocation(this.terrainProg, 'uv');
-    gl.enableVertexAttribArray(tPos);
-    gl.vertexAttribPointer(tPos, 2, gl.FLOAT, false, 16, 0);
-    gl.enableVertexAttribArray(tUv);
-    gl.vertexAttribPointer(tUv, 2, gl.FLOAT, false, 16, 8);
 
     // Shared index buffer + 3-buffer ring of VAOs/VBOs for dynamic sprites.
     const indices = new Uint16Array(CAPACITY * 6);
@@ -180,7 +243,15 @@ export class SpriteBatch {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
 
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, 256, 256, 0, gl.RG, gl.UNSIGNED_BYTE, bladeTexture());
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+
     gl.useProgram(this.terrainProg);
+    gl.uniform1i(this.tLoc.blades, 2);
     gl.uniform1i(this.tLoc.grass, 1);
     gl.useProgram(this.spriteProg);
     gl.uniform1i(this.sLoc.atlas, 0);
@@ -229,7 +300,14 @@ export class SpriteBatch {
     gl.disable(gl.BLEND);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.useProgram(this.terrainProg);
-    gl.uniform2f(this.tLoc.viewport, vw, vh);
+    const step = this.d < 2 ? 12 : 6;
+    const x = Math.floor(left / step) * step, y = Math.floor(top / step) * step;
+    const cols = Math.ceil((left + width - x) / step);
+    const rows = Math.ceil((top + height - y) / step);
+    gl.uniform4f(this.tLoc.projection, 2 * this.a / vw, -2 * this.d / vh, 2 * this.e / vw - 1, 1 - 2 * this.f / vh);
+    gl.uniform4f(this.tLoc.grid, x, y, step, field.windTime);
+    gl.uniform1f(this.tLoc.gust, field.gust);
+    gl.uniform2f(this.tLoc.detail, Math.max(0, Math.log2(2 / this.d)), Math.min(1, this.d * .7));
     gl.uniform2f(this.tLoc.arena, arena.width, arena.height);
     gl.uniform4f(
       this.tLoc.settings,
@@ -239,21 +317,8 @@ export class SpriteBatch {
       state.theme === 'neon' ? 1 : 0
     );
 
-    const d = this.terrainData;
-    const X = this.e + left * this.a + top * this.c;
-    const Y = this.f + left * this.b + top * this.d;
-    const wa = width * this.a, wb = width * this.b;
-    const hc = height * this.c, hd = height * this.d;
-    // Triangle strip order: TL, TR, BL, BR
-    d[0] = X;            d[1] = Y;            d[2] = left;         d[3] = top;
-    d[4] = X + wa;       d[5] = Y + wb;       d[6] = left + width; d[7] = top;
-    d[8] = X + hc;       d[9] = Y + hd;       d[10] = left;        d[11] = top + height;
-    d[12] = X + wa + hc; d[13] = Y + wb + hd; d[14] = left + width; d[15] = top + height;
-
     gl.bindVertexArray(this.terrainVAO);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.terrainVBO);
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, d);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 2 * (cols + 1), rows);
 
     // Prepare sprite pass.
     gl.enable(gl.BLEND);
