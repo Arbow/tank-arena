@@ -45,10 +45,11 @@ uniform vec4 grid;
 uniform float gust;
 uniform sampler2D contact;
 uniform vec4 contactRect;
-out vec2 contactUV;
-out vec2 push;
-out vec2 tex;
-out vec3 wind;
+out highp vec2 contactUV;
+out mediump vec2 push;
+out highp vec2 tex;
+out mediump vec2 wind;
+out highp float grassY;
 void main(){
   vec2 cell = vec2(gl_VertexID / 2, gl_InstanceID + gl_VertexID % 2);
   tex = grid.xy + cell * grid.z;
@@ -70,36 +71,37 @@ void main(){
   }
   // Break up the straight rows without sliding the roots over the soil.
   float uneven = 1.3 * sin(dot(tex, vec2(.14, .056))) + .9 * sin(dot(tex, vec2(-.22, .075)));
-  wind = vec3(6.3 * bend, smoothstep(.25, 1.1, bend), tex.y * .76 + uneven);
+  wind = vec2(6.3 * bend, smoothstep(.25, 1.1, bend));
+  grassY = tex.y * .76 + uneven;
 }`;
 
 const terrainFS = `#version 300 es
-precision highp float;
-in vec2 tex;
-in vec3 wind;
-in vec2 push;
-in vec2 contactUV;
+precision mediump float;
+in highp vec2 tex;
+in mediump vec2 wind;
+in highp float grassY;
+in mediump vec2 push;
+in highp vec2 contactUV;
 uniform sampler2D grass, blades, contact;
-uniform vec2 arena;
-uniform vec4 settings;
-uniform vec2 detail;
+uniform highp vec2 arena;
+uniform highp vec4 settings;
+uniform mediump vec2 detail;
 out vec4 pixel;
 
 // Two overlapping rows of grass in the same opaque pass as the ground.
 // Explicit LOD keeps the wrap at each root from bleeding across mip levels.
-vec2 foliage(vec2 p, float bend){
-  float h = max(0., .73 - fract(p.y / 8.)) * 1.42;
+vec2 foliage(highp vec2 p, float bend){
+  float h = max(0., .73 - fract(p.y * .125)) * 1.42;
   p.x -= bend * h * (.44 + .56 * h);
-  return textureLod(blades, p / 128., detail.x).rg;
+  return textureLod(blades, p * (1. / 128.), detail.x).rg;
 }
 
 void main(){
-  vec3 ground = texture(grass, tex / 370.).rgb;
+  vec3 ground = texture(grass, tex * (1. / 370.)).rgb;
   bool outside = any(lessThan(tex, vec2(0.))) || any(greaterThan(tex, arena));
-  vec2 track = texture(contact, contactUV).rg;
-  if(outside) track = vec2(0.);
+  vec2 track = outside ? vec2(0.) : texture(contact, contactUV).rg;
   float pressed = max(track.g, .54 * track.r);
-  vec2 p = vec2(tex.x, wind.z - 2.3 * push.y);
+  highp vec2 p = vec2(tex.x, grassY - 2.3 * push.y);
   float bend = wind.x * (1. - pressed) + 5. * push.x;
   vec2 leaf = foliage(p, bend);
   // At map scale only the silhouettes of the taller grass resolve.
@@ -117,10 +119,10 @@ void main(){
     ground = mix(ground, vec3(.035, .11, .16), .63);
   if(settings.w > 0.) ground = mix(ground, vec3(.07, .145, .30), .65);
   if(settings.z > 0.){
-    vec2 d = tex - settings.xy;
-    float edge = length(d) - settings.z;
+    highp vec2 d = tex - settings.xy;
+    highp float edge = length(d) - settings.z;
     if(edge > 0.) ground = mix(ground, vec3(.94, .27, .27), .11);
-    if(abs(edge) < 1.25 && fract(atan(d.y, d.x) * settings.z / 14.) < .57)
+    if(abs(edge) < 1.25 && fract(atan(d.y, d.x) * settings.z * (1. / 14.)) < .57)
       ground = vec3(.94, .27, .27);
   }
   pixel = vec4(ground, 1.);
