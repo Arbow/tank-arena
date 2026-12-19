@@ -208,13 +208,27 @@ export function drawEffects(c,state,view) {
   const halfW=c.canvas.width/(2*view.scale);
   const halfH=c.canvas.height/(2*view.scale);
   const outside=(x,y,pad)=>Math.abs(x-view.x)>halfW+pad || Math.abs(y-view.y*pitch)>halfH+pad;
+  const interp=state.interp;
+  const alpha=interp?.ready ? interp.alpha : 1;
   c.save();
   for(const b of state.engine.bullets) {
-    const y=b.y*pitch-8;
-    if(outside(b.x,y,48)) continue;
+    let bx=b.x, by=b.y;
+    if(alpha<1) {
+      const pb=interp.bullets.get(b.id);
+      if(pb && pb.bounces===b.bounces) {
+        bx=pb.x+(b.x-pb.x)*alpha;
+        by=pb.y+(b.y-pb.y)*alpha;
+      } else if(!pb && b.bounces===0 && b.trail.length>=2) {
+        const p0=b.trail[b.trail.length-2];
+        bx=p0.x+(b.x-p0.x)*alpha;
+        by=p0.y+(b.y-p0.y)*alpha;
+      }
+    }
+    const y=by*pitch-8;
+    if(outside(bx,y,48)) continue;
     const points=b.trail;
     c.fillStyle='#20242266';
-    c.fillRect(b.x-1,y+9,5,2);
+    c.fillRect(bx-1,y+9,5,2);
     for(let i=1;i<points.length;i++) {
       const k=i/points.length;
       c.globalAlpha=k*k*.83;
@@ -222,13 +236,15 @@ export function drawEffects(c,state,view) {
       c.strokeStyle=i<5?'#ff7b19':'#ffdf62';
       c.beginPath();
       c.moveTo(points[i-1].x,points[i-1].y*pitch-8);
-      c.lineTo(points[i].x,points[i].y*pitch-8);
+      const px=i===points.length-1?bx:points[i].x;
+      const py=i===points.length-1?by:points[i].y;
+      c.lineTo(px,py*pitch-8);
       c.stroke();
     }
     c.globalAlpha=1;
-    glow(c,b.x,y,10);
+    glow(c,bx,y,10);
     c.save();
-    c.translate(b.x,y);
+    c.translate(bx,y);
     c.rotate(Math.atan2(b.vy*pitch,b.vx));
     c.fillStyle='#dc5410';
     c.fillRect(-5,-2,9,4);

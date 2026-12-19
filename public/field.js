@@ -9,6 +9,24 @@ const view = document.querySelector('#view');
 const radar = document.querySelector('#radar').getContext('2d');
 const arenaCanvas = document.querySelector('#arena-canvas');
 const clamp = (v, low, high) => Math.max(low, Math.min(v,high));
+const lerpAngle = (a, b, t) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * t;
+
+function tankPose(t, interp, currHeading) {
+  const alpha = interp?.alpha ?? 1;
+  if (alpha >= 1 || !interp?.ready) {
+    return { x: t.x, y: t.y, angle: t.angle, heading: currHeading };
+  }
+  const p = interp.tanks.get(t.id);
+  if (!p || !p.alive) {
+    return { x: t.x, y: t.y, angle: t.angle, heading: currHeading };
+  }
+  return {
+    x: p.x + (t.x - p.x) * alpha,
+    y: p.y + (t.y - p.y) * alpha,
+    angle: lerpAngle(p.angle, t.angle, alpha),
+    heading: lerpAngle(p.heading, currHeading, alpha),
+  };
+}
 
 function surface(w,h) {
   const canvas = document.createElement('canvas');
@@ -129,14 +147,14 @@ function shadowPart(c,img,x,y,angle,opacity) {
   c.restore();
 }
 
-function drawTank(c,t,heading=t.angle,field) {
+function drawTank(c,t,heading=t.angle,field,tx=t.x,ty=t.y,gunAngle=t.angle) {
   const {hull,gun}=tankParts(t);
   const hullAngle=heading;
   // Stack the shared slices directly on the visible canvas. Transferring a
   // freshly rotated offscreen texture for each moving tank stalls ArkWeb.
   c.save();
-  c.translate(t.x,t.y);
-  shadowPart(c,art.gunShadow,4,6,t.angle,.23);
+  c.translate(tx,ty);
+  shadowPart(c,art.gunShadow,4,6,gunAngle,.23);
   shadowPart(c,art.hullShadow,2,3.3,heading,.42);
   shadowPart(c,art.contactShadow,.1,.58,heading,.68);
   c.save();
@@ -145,7 +163,7 @@ function drawTank(c,t,heading=t.angle,field) {
     c.save();
     c.translate(x*2,y*2-z);
     c.scale(size,pitch*size);
-    c.rotate(img.width===144 ? hullAngle : t.angle);
+    c.rotate(img.width===144 ? hullAngle : gunAngle);
     if (img.width===144) c.drawImage(img,-36,-24,72,48);
     else drawGun(c,img,bodyOnly);
     c.restore();
@@ -174,7 +192,7 @@ function drawTank(c,t,heading=t.angle,field) {
   }
   layer(hull[3],11);
   c.restore();
-  if(field && !field.overview) drawTips(c,t,cs,sn,field.tallGrass);
+  if(field && !field.overview) drawTips(c,tx,ty,cs,sn,field.tallGrass);
   c.scale(.5,.5/pitch);
   c.globalAlpha=.58;
   layer(gun[0],11,1,1,gunScale,true);
@@ -230,6 +248,7 @@ function plantGrass(arena) {
     const g=art.groundColors[k+1];
     if(g-Math.max(art.groundColors[k],art.groundColors[k+2])<22) continue;
     roots[j*cols+i]={x,y,h:3.4+random()*1.7,flip:random()<.5?1:-1,
+      phase:.054*x-.026*y,
       shade:g<114?0:g<170?1:2,pressure:0};
   }
   return {cols,rows,roots};
@@ -246,16 +265,38 @@ function drawMeadow(c,field,left,top,right,bottom,night) {
     if(root) root.pressure=0;
   }
   field.tracks.pressGrass(grass,grassCell);
+  const gustAmp=field.gust*1.8, gustTime=field.windTime*2.35;
+  const clumps=art.clumps;
+  if(c.skewSprite) {
+    for(let j=y0;j<y1;j++) {
+      const row=j*cols;
+      for(let i=x0;i<x1;i++) {
+        const root=roots[row+i];
+        if(!root) continue;
+        const pressure=root.pressure;
+        const height=root.h*(1-.84*pressure);
+        const lean=gustAmp ? .9+gustAmp*Math.sin(root.phase-gustTime) : .9;
+        const sprite=clumps[night?3:root.shade];
+        root.height=height;
+        root.lean=lean;
+        root.sprite=sprite;
+        if(pressure>=.98) continue;
+        c.skewSprite(sprite,root.x,root.y,root.flip,lean,1.65,height,.48*(1-pressure));
+      }
+    }
+    return;
+  }
   c.save();
   for(let j=y0;j<y1;j++) for(let i=x0;i<x1;i++) {
     const root=roots[j*cols+i];
     if(!root) continue;
     const {x,y,pressure}=root;
     const height=root.h*(1-.84*pressure);
-    const lean=field.gust ? .9+field.gust*1.8*Math.sin(.054*x-.026*y-field.windTime*2.35) : .9;
+    const lean=gustAmp ? .9+gustAmp*Math.sin(root.phase-gustTime) : .9;
     root.height=height;
     root.lean=lean;
-    root.sprite=art.clumps[night?3:root.shade];
+    root.sprite=clumps[night?3:root.shade];
+    if(pressure>=.98) continue;
     c.globalAlpha=.48*(1-pressure);
     c.save();
     c.transform(root.flip,0,-lean/height,1,x,y);
@@ -267,26 +308,26 @@ function drawMeadow(c,field,left,top,right,bottom,night) {
 
 // Restore only the tips actually crossing the foreground edge. The lower
 // blades remain under the cast shadow. Never draw stems over wheel hubs.
-function drawTips(c,t,cs,sn,grass) {
+function drawTips(c,tx,ty,cs,sn,grass) {
   const {cols,roots,x0,x1,y0,y1}=grass;
   const ax=Math.abs(cs),ay=Math.abs(sn),half=16*ax+11.6*ay;
-  const first=Math.max(x0,Math.floor((t.x-half)/grassCell));
-  const last=Math.min(x1,Math.ceil((t.x+half)/grassCell));
+  const first=Math.max(x0,Math.floor((tx-half)/grassCell));
+  const last=Math.min(x1,Math.ceil((tx+half)/grassCell));
   c.save();
-  for(let j=Math.max(y0,Math.floor((t.y-20)/grassCell));j<y1 && j*grassCell<t.y+26;j++) {
+  for(let j=Math.max(y0,Math.floor((ty-20)/grassCell));j<y1 && j*grassCell<ty+26;j++) {
     for(let i=first;i<last;i++) {
       const root=roots[j*cols+i];
       if(!root || root.height<2) continue;
-      const dx=root.x-t.x;
+      const dx=root.x-tx;
       if(Math.abs(dx)>=half) continue;
       const edge=Math.min(ay>.001?(16-Math.sign(sn)*cs*dx)/ay:Infinity,
                           ax>.001?(11.6+Math.sign(cs)*sn*dx)/ax:Infinity);
-      const gap=root.y-t.y-edge;
+      const gap=root.y-ty-edge;
       if(gap<=0 || gap>=root.height || Math.abs(cs*edge-sn*dx)<6) continue;
       const tip=Math.min(root.height-gap,1.35);
       c.globalAlpha=.48*(1-root.pressure)*Math.min(1,gap/2,root.height-gap,half-Math.abs(dx));
       c.save();
-      c.transform(root.flip,0,-root.lean/root.height,1,dx,root.y-t.y);
+      c.transform(root.flip,0,-root.lean/root.height,1,dx,root.y-ty);
       c.drawImage(root.sprite,0,0,12,16*tip/root.height,-1.65,-gap-tip,3.3,tip);
       c.restore();
     }
@@ -390,7 +431,7 @@ function drawMasonry(c, visible, start, depth, sprites) {
   return end;
 }
 
-function camera(field,engine,focus,w,h,frameDt=1/60) {
+function camera(field,engine,focus,w,h,frameDt=1/60,interp=null) {
   const {arena,tanks}=engine;
   const fresh = field.arena!==arena;
   const live=tanks.filter(t=>t.alive);
@@ -417,8 +458,10 @@ function camera(field,engine,focus,w,h,frameDt=1/60) {
   const distance=t=>Math.hypot((follow.x-t.x)/cw,(follow.y-t.y)*pitch/ch);
   const rival=follow && !focus && live.filter(t=>t!==follow).sort((a,b)=>distance(a)-distance(b))[0];
   const weight=rival ? .5*clamp((.85-distance(rival)*zoom)*4,0,1) : 0;
-  const fx=follow ? follow.x+weight*((rival?.x??follow.x)-follow.x) : field.x;
-  const fy=follow ? follow.y+weight*((rival?.y??follow.y)-follow.y) : field.y;
+  const fp=follow ? tankPose(follow,interp,follow.angle) : null;
+  const rp=rival ? tankPose(rival,interp,rival.angle) : fp;
+  const fx=fp ? fp.x+weight*((rp?.x??fp.x)-fp.x) : field.x;
+  const fy=fp ? fp.y+weight*((rp?.y??fp.y)-fp.y) : field.y;
   const tx=field.overview?arena.width/2:centre(fx,arena.width,w/sx/2-46);
   const ty=field.overview?arena.height/2:centre(fy,arena.height,h/sy/2-68);
   const snap=fresh || field.scale!==sx;
@@ -577,7 +620,7 @@ export const field = {
       this.frameWidth===w && this.frameHeight===h && !this.wasOverview &&
       state.shockwaves.some(f => f.maxLife-f.life < .62 &&
         Math.abs(f.x-this.x)*this.scale < w*.38 && Math.abs(f.y-this.y)*this.sy < h*.38);
-    if (!hold) camera(this,engine,focusedBotId,w,h,frameDt);
+    if (!hold) camera(this,engine,focusedBotId,w,h,frameDt,state.interp);
     this.frameWidth=w;
     this.frameHeight=h;
     this.wasOverview=this.overview;
@@ -590,7 +633,7 @@ export const field = {
     if(state.running || engine.tick===0) updateWind(this,frameDt);
     const right=left+w/s+4, bottom=top+h/sy+4;
     this.tracks.sample(engine);
-    this.tracks.prepare(state,left,top,right,bottom);
+    this.tracks.prepare(state,left,top,right,bottom,this.overview);
     if(c.ground) c.ground(this,state,left,top,w/s+4,h/sy+4,shrinkActive);
     else {
       c.fillStyle=this.grass;
@@ -621,22 +664,33 @@ export const field = {
     }
   },
   units(c,state,label) {
-    const {engine,focusedBotId}=state;
-    const live=engine.tanks.filter(t=>t.alive && Math.abs(t.x-this.x)<c.canvas.width/(2*this.scale)+90 && Math.abs(t.y-this.y)<c.canvas.height/(2*this.sy)+65).sort((a,b)=>a.y-b.y);
+    const {engine,focusedBotId,interp}=state;
+    const maxDX=c.canvas.width/(2*this.scale)+90, maxDY=c.canvas.height/(2*this.sy)+65;
+    const live=[];
+    for(const t of engine.tanks) {
+      if(!t.alive) continue;
+      const currH=this.tracks.poses.get(t.id)?.a ?? t.angle;
+      const pose=tankPose(t,interp,currH);
+      if(Math.abs(pose.x-this.x)<maxDX && Math.abs(pose.y-this.y)<maxDY) {
+        live.push({t, x:pose.x, y:pose.y, angle:pose.angle, heading:pose.heading});
+      }
+    }
+    live.sort((a,b)=>a.y-b.y);
     const sprites=state.theme==='neon'?art.wallSprites.night:art.wallSprites.day;
     let wallIndex=0;
-    for(const t of live) {
-      wallIndex=drawMasonry(c,this.visibleWalls,wallIndex,t.y,sprites);
+    const drawMaxDX=c.canvas.width/(2*this.scale)+40, drawMaxDY=c.canvas.height/(2*this.sy)+60;
+    for(const item of live) {
+      const {t,x,y,angle,heading}=item;
+      wallIndex=drawMasonry(c,this.visibleWalls,wallIndex,y,sprites);
       if(t.id===focusedBotId || t.outsideTimer>0) {
         c.strokeStyle=t.outsideTimer>0?'#ff5836':'#ffef95';
         c.lineWidth=1.2;
         c.beginPath();
-        c.arc(t.x,t.y,23,0,Math.PI*2);
+        c.arc(x,y,23,0,Math.PI*2);
         c.stroke();
       }
-      if(Math.abs(t.x-this.x)>c.canvas.width/(2*this.scale)+40 || Math.abs(t.y-this.y)>c.canvas.height/(2*this.sy)+60) continue;
-      const heading=this.tracks.poses.get(t.id).a;
-      drawTank(c,t,heading,this);
+      if(Math.abs(x-this.x)>drawMaxDX || Math.abs(y-this.y)>drawMaxDY) continue;
+      drawTank(c,t,heading,this,x,y,angle);
     }
     drawMasonry(c,this.visibleWalls,wallIndex,Infinity,sprites);
     c.scale(1,1/pitch);
@@ -647,10 +701,10 @@ export const field = {
     c.font='bold '+size+'px monospace';
     c.textBaseline='middle';
     c.textAlign='center';
-    for(const t of live) {
+    for(const {t,x:tx,y:ty} of live) {
       const name=label(t.name,state.labelMode,focusedBotId===t.id);
       if(!name) continue;
-      const x=Math.round(t.x*this.scale),y=Math.round(t.y*this.sy-22*this.scale-size);
+      const x=Math.round(tx*this.scale),y=Math.round(ty*this.sy-22*this.scale-size);
       if(c.label){c.label(name,x,y,size,t.color,dpr);continue;}
       const pad=Math.round(10*dpr),bar=Math.round(5*dpr);
       const w=Math.ceil(c.measureText(name).width/2)+pad;
