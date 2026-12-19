@@ -268,6 +268,7 @@ async function loadBots(preserveSelection = true) {
 
   renderRoster();
   renderStandings();
+  warmupWorker(loaded);
 }
 
 function getSelectedBots() {
@@ -491,64 +492,131 @@ function cancelAutoNext() {
   el.winnerCountdown.classList.add('hidden');
 }
 
-let simulation;
+let simulation = null;
+let workerActive = false;
+let matchSeq = 0;
 let queue = [];
+let queueHead = 0;
 let pending = 0;
+let fallbackSelected = null;
+let fallbackOptions = null;
 
-function preparePlayback(selected, options) {
+const PREFILL_TICKS = 48;
+const REFILL_THRESHOLD = 32;
+const REFILL_COUNT = 16;
+const WORKER_BATCH_SIZE = 4;
+
+function queueLength() {
+  return queue.length - queueHead;
+}
+
+function resetQueue() {
+  queue = [];
+  queueHead = 0;
+  pending = 0;
+}
+
+function fallbackToMainThread() {
   simulation?.terminate();
   simulation = null;
-  queue = [];
-  // Provide the initial layout immediately, using the same seed as the worker.
-  const bots = selected.map(({ id, name, color, url, loadError }) => ({ id, name, color, url, loadError }));
-  state.engine = new TankArenaEngine(bots,options);
-  function fallback() {
-    simulation?.terminate();
+  workerActive = false;
+  resetQueue();
+  if (!fallbackSelected || !fallbackOptions) return;
+  state.engine = new TankArenaEngine(
+    fallbackSelected.map((bot) => ({
+      ...bot,
+      runner: createSafeBotRunner(bot.botExport, bot),
+    })),
+    fallbackOptions
+  );
+}
+
+function ensureWorker() {
+  if (simulation) return simulation;
+  const worker = new Worker('/match-worker.js', { type: 'module' });
+  const fail = () => {
+    if (simulation !== worker) return;
+    if (workerActive && !state.engine?.tick) return fallbackToMainThread();
+    worker.terminate();
     simulation = null;
-    queue = [];
-    state.engine = new TankArenaEngine(selected.map(bot=>({
-      ...bot, runner:createSafeBotRunner(bot.botExport,bot)
-    })),options);
-  }
-  try {
-    const worker = new Worker('/match-worker.js',{type:'module'});
-    simulation = worker;
-    const fail = () => {
-      if (simulation !== worker) return;
-      if (!state.engine.tick) return fallback();
-      worker.terminate();
-      simulation = null;
-      queue = [];
+    workerActive = false;
+    resetQueue();
+    if (state.engine && !state.engine.finished) {
       state.engine.finished = true;
       state.running = false;
       updatePlayButton();
       showToast('模拟线程中断，请开始下一局');
-    };
-    worker.onerror = fail;
-    worker.onmessage = ({data}) => {
-      if (simulation !== worker) return;
-      if (data.error) return fail();
-      pending--;
-      queue.push(data);
-    };
-    pending = 30;
-    worker.postMessage({bots,options,count:pending});
+    }
+  };
+  worker.onerror = fail;
+  worker.onmessage = ({ data }) => {
+    if (simulation !== worker) return;
+    if (data.error) return fail();
+    if (data.matchId !== matchSeq || !workerActive) return;
+    const frames = data.frames;
+    if (!frames || !frames.length) return;
+    pending = Math.max(0, pending - frames.length);
+    for (let i = 0; i < frames.length; i++) queue.push(frames[i]);
+  };
+  simulation = worker;
+  return worker;
+}
+
+function warmupWorker(botList) {
+  try {
+    const worker = ensureWorker();
+    const bots = botList.map(({ id, name, color, url, loadError }) => ({ id, name, color, url, loadError }));
+    worker.postMessage({ type: 'warmup', bots, clearCache: true });
   } catch {
-    fallback();
+    // Worker unsupported; fallback path will run on main thread.
+  }
+}
+
+function preparePlayback(selected, options) {
+  matchSeq += 1;
+  resetQueue();
+  fallbackSelected = selected;
+  fallbackOptions = options;
+  // Provide the initial layout immediately, using the same seed as the worker.
+  const bots = selected.map(({ id, name, color, url, loadError }) => ({ id, name, color, url, loadError }));
+  state.engine = new TankArenaEngine(bots, options);
+  try {
+    const worker = ensureWorker();
+    workerActive = true;
+    pending = PREFILL_TICKS;
+    worker.postMessage({
+      type: 'start',
+      matchId: matchSeq,
+      bots,
+      options,
+      count: PREFILL_TICKS,
+      batchSize: WORKER_BATCH_SIZE,
+    });
+  } catch {
+    fallbackToMainThread();
   }
 }
 
 function advanceMatch() {
-  if (!simulation) return state.engine.step();
-  const {events,summary,...frame} = queue.shift();
-  Object.assign(state.engine,frame);
+  if (!workerActive) return state.engine.step();
+  const frame = queue[queueHead++];
+  if (queueHead >= 64 && queueHead * 2 >= queue.length) {
+    queue = queue.slice(queueHead);
+    queueHead = 0;
+  }
+  const { events, summary, ...rest } = frame;
+  Object.assign(state.engine, rest);
   if (summary) {
     state.engine.summary = summary;
-    simulation.terminate();
-    simulation = null;
-  } else if (queue.length + pending <= 20) {
-    pending += 10;
-    simulation.postMessage({count:10});
+    workerActive = false;
+  } else if (queueLength() + pending <= REFILL_THRESHOLD) {
+    pending += REFILL_COUNT;
+    simulation.postMessage({
+      type: 'step',
+      matchId: matchSeq,
+      count: REFILL_COUNT,
+      batchSize: WORKER_BATCH_SIZE,
+    });
   }
   return events;
 }
@@ -744,7 +812,7 @@ function gameLoop(ts) {
       );
       let ticks = 0;
       while (state.accumulator >= GAME_CONSTANTS.DT - 1e-6 && ticks < MAX_TICKS_PER_FRAME && !state.engine.finished) {
-        if (simulation && !queue.length) {
+        if (workerActive && !queueLength()) {
           state.accumulator = Math.min(state.accumulator, GAME_CONSTANTS.DT);
           break;
         }
