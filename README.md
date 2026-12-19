@@ -71,4 +71,9 @@ node benchmark.mjs --rounds 20 --map open --shrink true --bounces 8
 - [WebGL 2 渲染器](public/batch.js) 批量绘制精灵和[爆炸粒子](public/effects.js)，不支持 WebGL 2 时回退到 Canvas 2D。
 - 观战画面锁定 **30 FPS**。[后台线程](public/match-worker.js) 运行 Bot 和[物理引擎](engine.mjs)，每秒模拟 60 步。网页对战和命令行跑分共用同一套规则。
 
-[MIT 许可证](LICENSE)
+## 版权声明与致谢
+
+- **画面渲染**参考了 [@biglawine 在 X 上发布的动画演示](https://x.com/biglawine/status/2133735935712121129?s=20)，采用 [Sprite Stacking（精灵堆叠）](https://sprite-stacking.dev/) 技术呈现坦克的立体效果。
+- **背景音乐** [`mus01.mp3`](public/music/mus01.mp3) 基于《Alien Shooter》的原作音乐重制。
+
+项目代码采用 [MIT 许可证](LICENSE)。上述动画和原作音乐的版权归各自的权利人所有。
