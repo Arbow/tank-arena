@@ -40,23 +40,26 @@ function slice(color, turret, shade) {
   return c.canvas;
 }
 
-function sprite(t, heading=t.angle) {
+function tankParts(t) {
   if (!parts.has(t.color)) {
     const hull = [0,.48,.83,1.18].map(s=>slice(t.color,false,s));
     const gun = [0,.57,.85,1.18].map(s=>slice(t.color,true,s));
-    parts.set(t.color,{hull,gun,frames:new Map()});
+    parts.set(t.color,{hull,gun});
   }
-  const {hull,gun,frames} = parts.get(t.color);
-  const step = Math.PI/72;
-  const hullAngle = Math.round(heading/step)*step;
-  const key = hullAngle + '/' + t.angle;
-  if (frames.has(key)) return frames.get(key);
-  const c = surface(288,256);
-  c.scale(2,2);
-  c.imageSmoothingEnabled = false;
+  return parts.get(t.color);
+}
+
+function drawTank(c,t,heading=t.angle) {
+  const {hull,gun}=tankParts(t);
+  const hullAngle=heading;
+  // Stack the shared slices directly on the visible canvas. Transferring a
+  // freshly rotated offscreen texture for each moving tank stalls ArkWeb.
+  c.save();
+  c.translate(t.x,t.y);
+  c.scale(.5,.5/pitch);
   function layer(img,z,x=0,y=0,size=1,bodyOnly=false) {
     c.save();
-    c.translate(72+x*2,80+y*2-z);
+    c.translate(x*2,y*2-z);
     c.scale(size,pitch*size);
     c.rotate(img.width===144 ? hullAngle : t.angle);
     if (img.width===144) c.drawImage(img,-36,-24,72,48);
@@ -72,28 +75,30 @@ function sprite(t, heading=t.angle) {
   layer(hull[0],0,3,5,1.05);
   layer(gun[0],0,5,7,.91);
   c.globalAlpha=1;
-  for(let z=0;z<11;z+=.5) layer(hull[z<2?0:z<7?1:2],z,0,0,z<4?.94:1);
+  layer(hull[0],0,0,0,.94);
+  layer(hull[1],3,0,0,.96);
+  layer(hull[1],6);
+  layer(hull[2],9);
   // Project the road wheels onto the visible vertical flank of the hull.
   const cs=Math.cos(hullAngle),sn=Math.sin(hullAngle);
   if(Math.abs(cs)>.06) {
     const side=Math.sign(cs)*23;
     c.save();
-    c.translate(72-sn*side,80+cs*side*pitch-10);
+    c.translate(-sn*side,cs*side*pitch-10);
     c.transform(cs,sn*pitch,0,1,0,0);
     c.imageSmoothingEnabled=true;
-    c.drawImage(art.tread,0,134,2172,441,-32,0,64,11);
+    c.drawImage(art.wheels,-32,0,64,11);
     c.restore();
   }
   layer(hull[3],11);
   c.globalAlpha=.58;
   layer(gun[0],11,1,1,.91,true);
   c.globalAlpha=1;
-  for(let z=11.5;z<18;z+=.5) layer(gun[z<13?0:z<16?1:2],z,0,0,.91,z<16.5);
+  layer(gun[0],12,0,0,.91,true);
+  layer(gun[1],14,0,0,.91,true);
+  layer(gun[2],16.5,0,0,.91);
   layer(gun[3],18,0,0,.91);
-  // Retain about 3 MiB of recently used angles per team.
-  if(frames.size>=10) frames.delete(frames.keys().next().value);
-  frames.set(key,c.canvas);
-  return c.canvas;
+  c.restore();
 }
 
 function buildWalls(arena) {
@@ -174,7 +179,8 @@ function camera(field,engine,focus,w,h) {
   field.y=snap?ty:field.y+(ty-field.y)*.14;
   field.scale=sx;
   field.sy=sy;
-  view.textContent=field.overview?'近景跟拍':'全场视角';
+  const title=field.overview?'近景跟拍':'全场视角';
+  if(view.textContent!==title) view.textContent=title;
 }
 
 function map(field, engine) {
@@ -232,14 +238,34 @@ export const field = {
       data[i+2]+=12+Math.abs(sun)*22;
     }
     tile.putImageData(light,0,0);
+    this.tile=tile.canvas;
+    const crater=surface(96,96);
+    const burn=crater.createRadialGradient(48,48,5,48,48,48);
+    burn.addColorStop(0,'#1b1716e0');
+    burn.addColorStop(1,'#2e210d00');
+    crater.fillStyle=burn;
+    crater.fillRect(0,0,96,96);
+    this.crater=crater.canvas;
     this.grass=tile.createPattern(tile.canvas,'repeat');
     this.grass.setTransform(new DOMMatrix().scale(1/3));
+    const tread=surface(160,33);
+    tread.drawImage(art.tread,0,134,2172,441,0,0,160,33);
+    art.wheels=tread.canvas;
     const badge=document.querySelector('#badge').getContext('2d');
-    badge.drawImage(sprite({angle:-.35,color:'#ffb82e'}),-4,-3,112,98);
+    badge.scale(3,3*pitch);
+    drawTank(badge,{x:15,y:26,angle:-.35,color:'#ffb82e'});
   },
-  draw(c,state) {
+  draw(c,state,shrinkActive) {
     const {engine,focusedBotId}=state;
     const {width:w,height:h}=c.canvas;
+    // Upload every team before playback so bringing a new tank into view
+    // doesn't require reading back and tinting the source art mid-frame.
+    if(this.arena!==engine.arena) {
+      for(const tank of engine.tanks){
+        const {hull,gun}=tankParts(tank);
+        if(c.region) for(const img of [...hull,...gun]) c.region(img);
+      }
+    }
     // Stay with a nearby blast through the secondary fireballs. Explicit
     // camera choices, a new round or a resize always take precedence.
     const hold = !this.overview && !focusedBotId && this.arena===engine.arena &&
@@ -256,13 +282,16 @@ export const field = {
     c.translate(Math.round(w/2-x*s),Math.round(h/2-y*sy));
     c.scale(s,sy);
     const left=x-w/s/2-2,top=y-h/sy/2-2;
-    c.fillStyle=this.grass;
-    c.fillRect(left,top,w/s+4,h/sy+4);
-    c.fillStyle='#091c28a0';
-    c.beginPath();
-    c.rect(left,top,w/s+4,h/sy+4);
-    c.rect(0,0,arena.width,arena.height);
-    c.fill('evenodd');
+    if(c.ground) c.ground(this,state,left,top,w/s+4,h/sy+4,shrinkActive);
+    else {
+      c.fillStyle=this.grass;
+      c.fillRect(left,top,w/s+4,h/sy+4);
+      c.fillStyle='#091c28a0';
+      c.beginPath();
+      c.rect(left,top,w/s+4,h/sy+4);
+      c.rect(0,0,arena.width,arena.height);
+      c.fill('evenodd');
+    }
     // Parallel tracks persist briefly in the grass.
     for(const t of engine.tanks) if(t.alive) {
       // Only the chassis follows displacement. The gun uses the exact
@@ -298,23 +327,23 @@ export const field = {
       c.restore();
     }
     for(const t of state.wrecks) {
-      const burn=c.createRadialGradient(t.x,t.y,3,t.x,t.y,27);
-      burn.addColorStop(0,'#1b1716e0');
-      burn.addColorStop(1,'#2e210d00');
-      c.fillStyle=burn;
-      c.fillRect(t.x-27,t.y-27,54,54);
+      c.drawImage(this.crater,t.x-27,t.y-27,54,54);
     }
-    c.drawImage(this.walls,-30,-30,arena.width+60,arena.height+60);
-    if(state.theme==='neon') {
+    if(!c.ground) c.drawImage(this.walls,-30,-30,arena.width+60,arena.height+60);
+    if(!c.ground && state.theme==='neon') {
       c.fillStyle='#12254ca6';
       c.fillRect(left,top,w/s+4,h/sy+4);
     }
-    radar.canvas.hidden=this.overview;
-    if(!this.overview) map(this,engine);
+    if(radar.canvas.hidden!==this.overview) radar.canvas.hidden=this.overview;
+    if(!this.overview && (this.mapArena!==arena || engine.time-this.mapTime>=.05)) {
+      map(this,engine);
+      this.mapTime=engine.time;
+      this.mapArena=arena;
+    }
   },
   units(c,state,label) {
     const {engine,focusedBotId}=state;
-    const live=engine.tanks.filter(t=>t.alive).sort((a,b)=>a.y-b.y);
+    const live=engine.tanks.filter(t=>t.alive && Math.abs(t.x-this.x)<c.canvas.width/(2*this.scale)+90 && Math.abs(t.y-this.y)<c.canvas.height/(2*this.sy)+65).sort((a,b)=>a.y-b.y);
     for(const t of live) {
       if(t.id===focusedBotId || t.outsideTimer>0) {
         c.strokeStyle=t.outsideTimer>0?'#ff5836':'#ffef95';
@@ -324,10 +353,10 @@ export const field = {
         c.stroke();
       }
       if(Math.abs(t.x-this.x)>c.canvas.width/(2*this.scale)+40 || Math.abs(t.y-this.y)>c.canvas.height/(2*this.sy)+60) continue;
-      c.drawImage(sprite(t,this.headings.get(t.id).a),t.x-36,t.y-40/pitch,72,64/pitch);
+      drawTank(c,t,this.headings.get(t.id).a);
     }
     c.scale(1,1/pitch);
-    drawEffects(c,state);
+    drawEffects(c,state,this);
     const size=clamp(this.scale*4.5,11,16);
     c.scale(1/this.scale,1/this.scale);
     c.font='bold '+size+'px monospace';
@@ -337,6 +366,7 @@ export const field = {
       const name=label(t.name,state.labelMode,focusedBotId===t.id);
       if(!name) continue;
       const x=Math.round(t.x*this.scale),y=Math.round(t.y*this.sy-22*this.scale-size);
+      if(c.label){c.label(name,x,y,size,t.color);continue;}
       const w=Math.ceil(c.measureText(name).width/2)+10;
       c.fillStyle='#101b21dd';
       c.fillRect(x-w,y-size/2-5,w*2,size+10);

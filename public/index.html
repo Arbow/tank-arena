@@ -8,13 +8,14 @@
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
+  <audio id="music" preload="auto" src="/music/mus01.mp3"></audio>
   <header class="topbar">
     <div class="brand plate"><canvas id="badge" width="96" height="80"></canvas>
       <div><h1>草原装甲战</h1><small>TANK ARENA</small></div>
     </div>
     <div class="tools plate">
       <button class="btn" id="panel">☰　指挥部</button>
-      <button id="btn-sound" class="btn" title="开关复古合成音效">音效：开</button>
+      <button id="btn-sound" class="btn" title="开关背景音乐和音效">声音：开</button>
       <button id="btn-zen-mode" class="btn" title="切换纯净大屏观战模式 (快捷键 F)">纯净大屏</button>
     </div>
   </header>
@@ -38,7 +39,7 @@
           <span class="hud-pill" id="hud-round">第 1 局</span>
           <span class="hud-pill" id="hud-time">0.0s</span>
           <span class="hud-pill" id="hud-alive">存活 10/10</span>
-          <span class="hud-pill" id="hud-shrink-status">安全区稳定</span>
+          <span class="hud-pill" id="hud-shrink-status">缩圈关闭</span>
           <span class="hud-pill focus-pill hidden" id="hud-focus-pill">
             <span id="hud-focus-name">聚焦中</span>
             <button id="btn-clear-focus" class="pill-close" title="取消聚焦 (Esc)">×</button>
@@ -156,7 +157,7 @@
 
             <label class="form-row checkbox-row">
               <span>开启残局缩圈（35秒后收缩）</span>
-              <input type="checkbox" id="opt-enable-shrink" checked />
+              <input type="checkbox" id="opt-enable-shrink" autocomplete="off" />
             </label>
 
             <label class="form-row checkbox-row">

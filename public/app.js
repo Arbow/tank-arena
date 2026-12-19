@@ -1,3 +1,4 @@
+import {SpriteBatch} from './batch.js';
 import {burst, updateEffects} from './effects.js';
 import { field } from './field.js';
 import { TankArenaEngine, GAME_CONSTANTS } from '/engine.mjs';
@@ -72,6 +73,19 @@ class SoundFX {
 }
 
 const sfx = new SoundFX();
+const music = document.querySelector('#music');
+music.volume = .32;
+
+function syncMusic(restart = false) {
+  if (restart || state.engine?.finished) music.currentTime = 0;
+  if (!state.running || !sfx.enabled || state.engine?.finished) {
+    music.pause();
+  } else if (music.paused) {
+    music.play().catch(error => {
+      if (error.name !== 'AbortError') showToast('音乐播放失败，请检查浏览器声音权限');
+    });
+  }
+}
 
 const state = {
   bots: [],
@@ -92,8 +106,7 @@ const state = {
   wrecks: [],
   autoNextTimer: null,
   autoNextCountdownInterval: null,
-  lastFrameTs: 0,
-  accumulator: 0,
+  nextFrameTs: 0,
   theme: 'classic',
 };
 
@@ -143,7 +156,8 @@ const el = {
   toast: document.getElementById('toast'),
 };
 
-const ctx = el.canvas.getContext('2d');
+const gl = el.canvas.getContext('webgl2',{alpha:false,antialias:false,depth:false,stencil:false});
+const ctx = gl ? new SpriteBatch(gl) : el.canvas.getContext('2d');
 
 let toastTimer = null;
 function showToast(msg) {
@@ -209,6 +223,7 @@ async function loadBots(preserveSelection = true) {
       const baseId = item.file.replace(/\.js$/i, '');
       const botDef = {
         file: item.file,
+        url: item.url + "?t=" + bust,
         id: botExport.id || baseId,
         name: botExport.name || baseId,
         color: botExport.color || '#3B82F6',
@@ -221,6 +236,7 @@ async function loadBots(preserveSelection = true) {
       const baseId = item.file.replace(/\.js$/i, '');
       const errBot = {
         file: item.file,
+        url: item.url + "?t=" + bust,
         id: baseId,
         name: baseId,
         color: '#94A3B8',
@@ -474,6 +490,68 @@ function cancelAutoNext() {
   el.winnerCountdown.classList.add('hidden');
 }
 
+let simulation;
+let queue = [];
+let pending = 0;
+
+function preparePlayback(selected, options) {
+  simulation?.terminate();
+  simulation = null;
+  queue = [];
+  // Provide the initial layout immediately, using the same seed as the worker.
+  const bots = selected.map(({ id, name, color, url, loadError }) => ({ id, name, color, url, loadError }));
+  state.engine = new TankArenaEngine(bots,options);
+  function fallback() {
+    simulation?.terminate();
+    simulation = null;
+    queue = [];
+    state.engine = new TankArenaEngine(selected.map(bot=>({
+      ...bot, runner:createSafeBotRunner(bot.botExport,bot)
+    })),options);
+  }
+  try {
+    const worker = new Worker('/match-worker.js',{type:'module'});
+    simulation = worker;
+    const fail = () => {
+      if (simulation !== worker) return;
+      if (!state.engine.tick) return fallback();
+      worker.terminate();
+      simulation = null;
+      queue = [];
+      state.engine.finished = true;
+      state.running = false;
+      updatePlayButton();
+      showToast('模拟线程中断，请开始下一局');
+    };
+    worker.onerror = fail;
+    worker.onmessage = ({data}) => {
+      if (simulation !== worker) return;
+      if (data.error) return fail();
+      pending--;
+      queue.push(data);
+    };
+    pending = 30;
+    worker.postMessage({bots,options,count:pending});
+  } catch {
+    fallback();
+  }
+}
+
+function advanceMatch() {
+  if (!simulation) return state.engine.step();
+  const {events,summary,...frame} = queue.shift();
+  Object.assign(state.engine,frame);
+  if (summary) {
+    state.engine.summary = summary;
+    simulation.terminate();
+    simulation = null;
+  } else if (queue.length + pending <= 20) {
+    pending += 10;
+    simulation.postMessage({count:10});
+  }
+  return events;
+}
+
 function startNewMatch(autoStart = true) {
   cancelAutoNext();
   const selected = getSelectedBots();
@@ -492,15 +570,7 @@ function startNewMatch(autoStart = true) {
   el.killFeed.innerHTML = '<span class="kill-placeholder">点击画布坦克或右侧 🎯 可聚焦追踪</span>';
   el.winnerBanner.classList.add('hidden');
 
-  const entrants = selected.map((b) => ({
-    id: b.id,
-    name: b.name,
-    color: b.color,
-    runner: createSafeBotRunner(b.botExport, b),
-  }));
-
-  state.engine = new TankArenaEngine(entrants, getEngineOptions(state.roundNumber));
-  state.accumulator = 0;
+  preparePlayback(selected, getEngineOptions(state.roundNumber));
   state.running = autoStart;
   state.introRemaining = autoStart && el.optSpawnPreview.checked ? state.introTotal : 0;
   if (state.introRemaining > 0) {
@@ -510,14 +580,15 @@ function startNewMatch(autoStart = true) {
     el.introOverlay.classList.add('hidden');
   }
 
-  updatePlayButton();
+  updatePlayButton(true);
   renderRoster();
   resizeCanvas();
   renderFrame();
   return true;
 }
 
-function updatePlayButton() {
+function updatePlayButton(restart = false) {
+  syncMusic(restart);
   if (!state.engine || state.engine.finished) {
     el.btnPlayPause.textContent = state.running ? '暂停' : '开始观战';
     return;
@@ -541,7 +612,7 @@ function handleEvents(events) {
       burst(state, ev);
       pushKillFeed(ev);
     } else if (ev.type === 'match_end') {
-      const summary = state.engine.getSummary();
+      const summary = state.engine.summary ?? state.engine.getSummary();
       recordMatchResult(summary);
       showWinnerBanner(summary);
       state.running = false;
@@ -591,15 +662,19 @@ function resizeCanvas() {
   el.canvas.height = Math.round(height);
 }
 
+function setText(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
+
 function renderFrame() {
   const engine = state.engine;
   if (!engine) return;
 
   const arena = engine.arena;
-  field.draw(ctx, state);
   // 缩圈毒圈危险区渲染
   const shrinkActive = engine.options.enableShrink && engine.time >= GAME_CONSTANTS.SHRINK_START_TIME;
-  if (shrinkActive) {
+  field.draw(ctx, state, shrinkActive);
+  if (shrinkActive && !gl) {
     ctx.save();
     ctx.fillStyle = 'rgba(239, 68, 68, 0.11)';
     ctx.beginPath();
@@ -618,26 +693,35 @@ function renderFrame() {
 
   field.units(ctx, state, getDisplayLabel);
   ctx.restore();
+  if (gl) ctx.flush();
 
   // 更新顶部战况条 HUD
   const aliveCount = engine.tanks.filter((t) => t.alive).length;
-  el.hudRound.textContent = `第 ${state.roundNumber} 局`;
-  el.hudTime.textContent = `${engine.time.toFixed(1)}s`;
-  el.hudAlive.textContent = `存活 ${aliveCount}/${engine.tanks.length}`;
+  setText(el.hudRound, `第 ${state.roundNumber} 局`);
+  setText(el.hudTime, `${engine.time.toFixed(1)}s`);
+  setText(el.hudAlive, `存活 ${aliveCount}/${engine.tanks.length}`);
   if (!engine.options.enableShrink) {
-    el.hudShrink.textContent = '缩圈关闭';
+    setText(el.hudShrink, '缩圈关闭');
   } else if (shrinkActive) {
-    el.hudShrink.textContent = '⚠️ 毒圈收缩中';
+    setText(el.hudShrink, '⚠️ 毒圈收缩中');
   } else {
     const remain = Math.max(0, GAME_CONSTANTS.SHRINK_START_TIME - engine.time);
-    el.hudShrink.textContent = `${remain.toFixed(0)}s 后缩圈`;
+    setText(el.hudShrink, `${remain.toFixed(0)}s 后缩圈`);
   }
 }
 
+// Present one frame per two 60 Hz simulation steps. Keep a running
+// deadline so refresh jitter and 60/90/120 Hz displays don't cause drift.
+const FRAME_MS = 1000/30;
 function gameLoop(ts) {
-  if (!state.lastFrameTs) state.lastFrameTs = ts;
-  const frameDt = Math.min(0.05, (ts - state.lastFrameTs) / 1000);
-  state.lastFrameTs = ts;
+  if (!state.nextFrameTs) state.nextFrameTs = ts;
+  if (ts < state.nextFrameTs - 1) {
+    requestAnimationFrame(gameLoop);
+    return;
+  }
+  const due = 1 + Math.floor((ts - state.nextFrameTs + 1) / FRAME_MS);
+  state.nextFrameTs += due*FRAME_MS;
+  const frameDt = Math.min(due,3)*FRAME_MS/1000;
 
   if (state.engine && state.running && !state.engine.finished) {
     if (state.introRemaining > 0) {
@@ -649,15 +733,11 @@ function gameLoop(ts) {
         el.introOverlay.classList.add('hidden');
       }
     } else {
-      state.accumulator += frameDt * state.speed;
-      const fixedDt = GAME_CONSTANTS.DT;
-      let steps = 0;
-      while (state.accumulator >= fixedDt && steps < 12 && !state.engine.finished) {
-        const events = state.engine.step();
-        handleEvents(events);
-        updateEffects(state, fixedDt);
-        state.accumulator -= fixedDt;
-        steps += 1;
+      const ticks=Math.min(12,Math.round(frameDt*state.speed/GAME_CONSTANTS.DT));
+      for(let i=0;i<ticks && !state.engine.finished;i++){
+        if(simulation && !queue.length) break;
+        handleEvents(advanceMatch());
+        updateEffects(state,GAME_CONSTANTS.DT);
       }
     }
   } else if (state.particles.length > 0 || state.shockwaves.length > 0 || state.muzzleFlashes.length > 0) {
@@ -796,7 +876,8 @@ function bindEvents() {
 
   el.btnSound.addEventListener('click', () => {
     sfx.enabled = !sfx.enabled;
-    el.btnSound.textContent = `音效：${sfx.enabled ? '开' : '关'}`;
+    syncMusic();
+    el.btnSound.textContent = `声音：${sfx.enabled ? '开' : '关'}`;
   });
 
   el.btnClearFocus.addEventListener('click', () => setFocus(null));

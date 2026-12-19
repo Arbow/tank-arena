@@ -91,7 +91,7 @@ export default {
 2. **千万别把自己弹死（防自杀）**：近距离面对墙体开炮时，炮弹反弹 `0.16s` 后就会反过来打死自己。开炮前先短距离射线模拟一下未来 `0.3s` 内的反弹路径，别朝死墙盲射。
 3. **利用迷宫网格寻路（BFS / A*）**：在 `init(arena)` 中根据 `cols`、`rows`、`cellSize` 和 `walls` 建立格子连通图，用 BFS 找通往安全区中心或有利交火点的路径，防止卡死在墙角。
 4. **反弹炮（Bank Shot）与提前量预判**：算上敌人当前速度 `(e.vx, e.vy)` 预判提前量；若直瞄被墙挡住，可以尝试枚举 1~2 次墙面镜面反弹角度，隔墙偷袭！
-5. **警惕 35 秒后的缩圈**：当 `arena.shrinkActive` 接近开启或 `me.outsideZone` 为 `true` 时，优先向 `arena.shrinkCenter` 突围，别在毒圈外恋战。
+5. **缩圈默认关闭**。启用后从第 35 秒开始收缩。当 `arena.shrinkActive` 为 `true` 或 `me.outsideZone` 为 `true` 时，优先向 `arena.shrinkCenter` 突围，别在毒圈外恋战。
 
 ---
 

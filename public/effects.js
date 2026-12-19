@@ -189,10 +189,14 @@ function drawBlast(c,f) {
   c.restore();
 }
 
-export function drawEffects(c,state) {
+export function drawEffects(c,state,view) {
+  const halfW=c.canvas.width/(2*view.scale);
+  const halfH=c.canvas.height/(2*view.scale);
+  const outside=(x,y,pad)=>Math.abs(x-view.x)>halfW+pad || Math.abs(y-view.y*pitch)>halfH+pad;
   c.save();
   for(const b of state.engine.bullets) {
     const y=b.y*pitch-8;
+    if(outside(b.x,y,48)) continue;
     const points=b.trail;
     c.fillStyle='#20242266';
     c.fillRect(b.x-1,y+9,5,2);
@@ -220,8 +224,9 @@ export function drawEffects(c,state) {
     c.fillRect(-4,-1,8,2);
     c.restore();
   }
-  for(const f of state.shockwaves) drawBlast(c,f);
+  for(const f of state.shockwaves) if(!outside(f.x,f.y*pitch,105)) drawBlast(c,f);
   for(const f of state.muzzleFlashes) {
+    if(outside(f.x,f.y*pitch,30)) continue;
     const k=f.life/f.maxLife;
     c.save();
     c.globalAlpha=k;
@@ -239,6 +244,7 @@ export function drawEffects(c,state) {
     const k=p.life/p.maxLife;
     const {x,size:s}=p;
     const y=p.y*pitch-p.z;
+    if(outside(x,y,16)) continue;
     c.globalAlpha=Math.min(1,k*2);
     if(p.kind==='smoke') {
       const r=s*(1.7-k);

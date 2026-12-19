@@ -301,7 +301,7 @@ export class TankArenaEngine {
     this.options = {
       mapType: options.mapType === 'open' ? 'open' : 'maze',
       sizeMode: options.sizeMode || 'auto',
-      enableShrink: options.enableShrink !== false,
+      enableShrink: options.enableShrink === true,
       maxBounces: Number.isFinite(options.maxBounces) ? options.maxBounces : GAME_CONSTANTS.MAX_BOUNCES,
       maxTime: Number.isFinite(options.maxTime) ? options.maxTime : GAME_CONSTANTS.MAX_MATCH_TIME,
       seed,
