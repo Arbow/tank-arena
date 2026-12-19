@@ -15,7 +15,7 @@ function parseArgs(argv) {
     rounds: 30,
     map: 'maze',
     size: 'auto',
-    shrink: true,
+    shrink: false,
     bounces: GAME_CONSTANTS.MAX_BOUNCES,
     save: true,
     bots: null,
@@ -26,7 +26,7 @@ function parseArgs(argv) {
     if (arg === '--rounds' && argv[i + 1]) opts.rounds = Math.max(1, parseInt(argv[++i], 10) || 30);
     else if (arg === '--map' && argv[i + 1]) opts.map = argv[++i] === 'open' ? 'open' : 'maze';
     else if (arg === '--size' && argv[i + 1]) opts.size = argv[++i];
-    else if (arg === '--shrink' && argv[i + 1]) opts.shrink = argv[++i] !== 'false';
+    else if (arg === '--shrink' && argv[i + 1]) opts.shrink = argv[++i] === 'true';
     else if (arg === '--bounces' && argv[i + 1]) opts.bounces = Math.max(1, parseInt(argv[++i], 10) || 12);
     else if (arg === '--no-save') opts.save = false;
     else if (arg === '--bots' && argv[i + 1]) {

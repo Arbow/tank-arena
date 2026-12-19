@@ -1,3 +1,6 @@
+import {SpriteBatch} from './batch.js';
+import {burst, updateEffects} from './effects.js';
+import { field } from './field.js';
 import { TankArenaEngine, GAME_CONSTANTS } from '/engine.mjs';
 import { createSafeBotRunner } from '/bot-runner.mjs';
 
@@ -25,6 +28,8 @@ class SoundFX {
   constructor() {
     this.enabled = true;
     this.ctx = null;
+    this.lastFireTs = 0;
+    this.lastBounceTs = 0;
   }
 
   _ensureCtx() {
@@ -57,10 +62,16 @@ class SoundFX {
   }
 
   fire() {
+    const now = performance.now();
+    if (now - this.lastFireTs < 30) return;
+    this.lastFireTs = now;
     this.playTone(420, 0.08, 'triangle', 0.04, 150);
   }
 
   bounce() {
+    const now = performance.now();
+    if (now - this.lastBounceTs < 45) return;
+    this.lastBounceTs = now;
     this.playTone(760, 0.045, 'sine', 0.025, 480);
   }
 
@@ -70,6 +81,19 @@ class SoundFX {
 }
 
 const sfx = new SoundFX();
+const music = document.querySelector('#music');
+music.volume = .32;
+
+function syncMusic(restart = false) {
+  if (restart || state.engine?.finished) music.currentTime = 0;
+  if (!state.running || !sfx.enabled || state.engine?.finished) {
+    music.pause();
+  } else if (music.paused) {
+    music.play().catch(error => {
+      if (error.name !== 'AbortError') showToast('音乐播放失败，请检查浏览器声音权限');
+    });
+  }
+}
 
 const state = {
   bots: [],
@@ -141,7 +165,8 @@ const el = {
   toast: document.getElementById('toast'),
 };
 
-const ctx = el.canvas.getContext('2d');
+const gl = el.canvas.getContext('webgl2',{alpha:false,antialias:false,depth:false,stencil:false});
+const ctx = gl ? new SpriteBatch(gl) : el.canvas.getContext('2d');
 
 let toastTimer = null;
 function showToast(msg) {
@@ -207,6 +232,7 @@ async function loadBots(preserveSelection = true) {
       const baseId = item.file.replace(/\.js$/i, '');
       const botDef = {
         file: item.file,
+        url: item.url + "?t=" + bust,
         id: botExport.id || baseId,
         name: botExport.name || baseId,
         color: botExport.color || '#3B82F6',
@@ -219,6 +245,7 @@ async function loadBots(preserveSelection = true) {
       const baseId = item.file.replace(/\.js$/i, '');
       const errBot = {
         file: item.file,
+        url: item.url + "?t=" + bust,
         id: baseId,
         name: baseId,
         color: '#94A3B8',
@@ -249,6 +276,7 @@ async function loadBots(preserveSelection = true) {
 
   renderRoster();
   renderStandings();
+  warmupWorker(loaded);
 }
 
 function getSelectedBots() {
@@ -257,6 +285,7 @@ function getSelectedBots() {
 
 function setFocus(botId) {
   state.focusedBotId = botId || null;
+  if (botId) field.overview = false;
   if (state.focusedBotId) {
     const bot = state.bots.find((b) => b.id === state.focusedBotId);
     el.hudFocusName.textContent = `聚焦：${bot ? bot.name : state.focusedBotId}`;
@@ -465,27 +494,139 @@ function pushKillFeed(ev) {
   }
 }
 
-function spawnParticles(x, y, color, count = 10, speed = 130) {
-  for (let i = 0; i < count; i++) {
-    const a = Math.random() * Math.PI * 2;
-    const sp = speed * (0.35 + Math.random() * 0.75);
-    state.particles.push({
-      x,
-      y,
-      vx: Math.cos(a) * sp,
-      vy: Math.sin(a) * sp,
-      life: 0.35 + Math.random() * 0.25,
-      maxLife: 0.6,
-      size: 2 + Math.random() * 2.5,
-      color,
-    });
-  }
-}
-
 function cancelAutoNext() {
   clearTimeout(state.autoNextTimer);
   clearInterval(state.autoNextCountdownInterval);
   el.winnerCountdown.classList.add('hidden');
+}
+
+let simulation = null;
+let workerActive = false;
+let matchSeq = 0;
+let queue = [];
+let queueHead = 0;
+let pending = 0;
+let fallbackSelected = null;
+let fallbackOptions = null;
+
+const PREFILL_TICKS = 48;
+const REFILL_THRESHOLD = 32;
+const REFILL_COUNT = 16;
+const WORKER_BATCH_SIZE = 4;
+
+function queueLength() {
+  return queue.length - queueHead;
+}
+
+function resetQueue() {
+  queue = [];
+  queueHead = 0;
+  pending = 0;
+}
+
+function fallbackToMainThread() {
+  simulation?.terminate();
+  simulation = null;
+  workerActive = false;
+  resetQueue();
+  if (!fallbackSelected || !fallbackOptions) return;
+  state.engine = new TankArenaEngine(
+    fallbackSelected.map((bot) => ({
+      ...bot,
+      runner: createSafeBotRunner(bot.botExport, bot),
+    })),
+    fallbackOptions
+  );
+}
+
+function ensureWorker() {
+  if (simulation) return simulation;
+  const worker = new Worker('/match-worker.js', { type: 'module' });
+  const fail = () => {
+    if (simulation !== worker) return;
+    if (workerActive && !state.engine?.tick) return fallbackToMainThread();
+    worker.terminate();
+    simulation = null;
+    workerActive = false;
+    resetQueue();
+    if (state.engine && !state.engine.finished) {
+      state.engine.finished = true;
+      state.running = false;
+      updatePlayButton();
+      showToast('模拟线程中断，请开始下一局');
+    }
+  };
+  worker.onerror = fail;
+  worker.onmessage = ({ data }) => {
+    if (simulation !== worker) return;
+    if (data.error) return fail();
+    if (data.matchId !== matchSeq || !workerActive) return;
+    const frames = data.frames;
+    if (!frames || !frames.length) return;
+    pending = Math.max(0, pending - frames.length);
+    for (let i = 0; i < frames.length; i++) queue.push(frames[i]);
+  };
+  simulation = worker;
+  return worker;
+}
+
+function warmupWorker(botList) {
+  try {
+    const worker = ensureWorker();
+    const bots = botList.map(({ id, name, color, url, loadError }) => ({ id, name, color, url, loadError }));
+    worker.postMessage({ type: 'warmup', bots, clearCache: true });
+  } catch {
+    // Worker unsupported; fallback path will run on main thread.
+  }
+}
+
+function preparePlayback(selected, options) {
+  matchSeq += 1;
+  resetQueue();
+  fallbackSelected = selected;
+  fallbackOptions = options;
+  // Provide the initial layout immediately, using the same seed as the worker.
+  const bots = selected.map(({ id, name, color, url, loadError }) => ({ id, name, color, url, loadError }));
+  state.engine = new TankArenaEngine(bots, options);
+  try {
+    const worker = ensureWorker();
+    workerActive = true;
+    pending = PREFILL_TICKS;
+    worker.postMessage({
+      type: 'start',
+      matchId: matchSeq,
+      bots,
+      options,
+      count: PREFILL_TICKS,
+      batchSize: WORKER_BATCH_SIZE,
+    });
+  } catch {
+    fallbackToMainThread();
+  }
+}
+
+function advanceMatch() {
+  if (!workerActive) return state.engine.step();
+  const frame = queue[queueHead++];
+  if (queueHead >= 64 && queueHead * 2 >= queue.length) {
+    queue = queue.slice(queueHead);
+    queueHead = 0;
+  }
+  const { events, summary, ...rest } = frame;
+  Object.assign(state.engine, rest);
+  if (summary) {
+    state.engine.summary = summary;
+    workerActive = false;
+  } else if (queueLength() + pending <= REFILL_THRESHOLD) {
+    pending += REFILL_COUNT;
+    simulation.postMessage({
+      type: 'step',
+      matchId: matchSeq,
+      count: REFILL_COUNT,
+      batchSize: WORKER_BATCH_SIZE,
+    });
+  }
+  return events;
 }
 
 function startNewMatch(autoStart = true) {
@@ -506,16 +647,10 @@ function startNewMatch(autoStart = true) {
   el.killFeed.innerHTML = '<span class="kill-placeholder">点击画布坦克或右侧 🎯 可聚焦追踪</span>';
   el.winnerBanner.classList.add('hidden');
 
-  const entrants = selected.map((b) => ({
-    id: b.id,
-    name: b.name,
-    color: b.color,
-    runner: createSafeBotRunner(b.botExport, b),
-  }));
-
-  state.engine = new TankArenaEngine(entrants, getEngineOptions(state.roundNumber));
-  state.accumulator = 0;
+  preparePlayback(selected, getEngineOptions(state.roundNumber));
   state.running = autoStart;
+  state.accumulator = 0;
+  state.lastFrameTs = 0;
   state.introRemaining = autoStart && el.optSpawnPreview.checked ? state.introTotal : 0;
   if (state.introRemaining > 0) {
     el.introOverlay.classList.remove('hidden');
@@ -524,19 +659,20 @@ function startNewMatch(autoStart = true) {
     el.introOverlay.classList.add('hidden');
   }
 
-  updatePlayButton();
+  updatePlayButton(true);
   renderRoster();
   resizeCanvas();
   renderFrame();
   return true;
 }
 
-function updatePlayButton() {
+function updatePlayButton(restart = false) {
+  syncMusic(restart);
   if (!state.engine || state.engine.finished) {
     el.btnPlayPause.textContent = state.running ? '暂停' : '开始观战';
     return;
   }
-  el.btnPlayPause.textContent = state.running ? '暂停' : '继续观战';
+  el.btnPlayPause.textContent = state.running ? 'Ⅱ　暂停' : state.engine.time ? '▶︎　继续观战' : '▶︎　开始观战';
 }
 
 function handleEvents(events) {
@@ -544,28 +680,18 @@ function handleEvents(events) {
   for (const ev of events) {
     if (ev.type === 'fire') {
       sfx.fire();
-      spawnParticles(ev.x, ev.y, '#f59e0b', 4, 70);
-      state.muzzleFlashes.push({ x: ev.x, y: ev.y, life: 0.12, maxLife: 0.12 });
+      burst(state, ev);
     } else if (ev.type === 'bounce') {
       sfx.bounce();
-      spawnParticles(ev.x, ev.y, '#fbbf24', 6, 110);
+      burst(state, ev);
     } else if (ev.type === 'kill' || ev.type === 'shrink_kill') {
       sfx.kill();
       someoneDied = true;
       state.wrecks.push({ x: ev.x, y: ev.y, color: ev.victimColor || '#ef4444' });
-      spawnParticles(ev.x, ev.y, ev.victimColor || '#ef4444', 24, 180);
-      state.shockwaves.push({
-        x: ev.x,
-        y: ev.y,
-        r: 8,
-        maxR: 48,
-        life: 0.4,
-        maxLife: 0.4,
-        color: ev.victimColor || '#ef4444',
-      });
+      burst(state, ev);
       pushKillFeed(ev);
     } else if (ev.type === 'match_end') {
-      const summary = state.engine.getSummary();
+      const summary = state.engine.summary ?? state.engine.getSummary();
       recordMatchResult(summary);
       showWinnerBanner(summary);
       state.running = false;
@@ -587,6 +713,7 @@ function handleEvents(events) {
     }
   }
   if (someoneDied && !state.engine.finished) {
+    if (state.focusedBotId && !state.engine.tanks.some(t=>t.id===state.focusedBotId && t.alive)) setFocus(null);
     renderRoster();
   }
 }
@@ -607,106 +734,30 @@ function showWinnerBanner(summary) {
   el.winnerBanner.classList.remove('hidden');
 }
 
+const MAX_RENDER_DPR = 1.5;
+
 function resizeCanvas() {
   if (!state.engine) return;
-  const arena = state.engine.arena;
-  const rect = el.canvasWrapper.getBoundingClientRect();
-  const pad = 16;
-  const availW = Math.max(200, rect.width - pad);
-  const availH = Math.max(200, rect.height - pad);
-  const scale = Math.min(availW / arena.width, availH / arena.height);
-  const cssW = Math.floor(arena.width * scale);
-  const cssH = Math.floor(arena.height * scale);
-  const dpr = window.devicePixelRatio || 1;
-
-  el.canvas.style.width = `${cssW}px`;
-  el.canvas.style.height = `${cssH}px`;
-  el.canvas.width = Math.floor(cssW * dpr);
-  el.canvas.height = Math.floor(cssH * dpr);
+  const dpr = Math.min(window.devicePixelRatio || 1, MAX_RENDER_DPR);
+  const {width, height} = el.canvasWrapper.getBoundingClientRect();
+  el.canvas.width = Math.max(1, Math.round(width * dpr));
+  el.canvas.height = Math.max(1, Math.round(height * dpr));
+  field.dpr = dpr;
 }
 
-function updateEffects(dt) {
-  state.particles = state.particles.filter((p) => {
-    p.life -= dt;
-    p.x += p.vx * dt;
-    p.y += p.vy * dt;
-    p.vx *= 0.94;
-    p.vy *= 0.94;
-    return p.life > 0;
-  });
-
-  state.shockwaves = state.shockwaves.filter((s) => {
-    s.life -= dt;
-    s.r = s.maxR * (1 - s.life / s.maxLife);
-    return s.life > 0;
-  });
-
-  state.muzzleFlashes = state.muzzleFlashes.filter((f) => {
-    f.life -= dt;
-    return f.life > 0;
-  });
+function setText(node, text) {
+  if (node.textContent !== text) node.textContent = text;
 }
 
-function renderFrame() {
+function renderFrame(frameDt = GAME_CONSTANTS.DT) {
   const engine = state.engine;
   if (!engine) return;
 
   const arena = engine.arena;
-  const styles = getComputedStyle(document.documentElement);
-  const bgColor = styles.getPropertyValue('--arena-bg').trim();
-  const gridColor = styles.getPropertyValue('--arena-grid').trim();
-  const wallColor = styles.getPropertyValue('--wall-color').trim();
-  const textColor = styles.getPropertyValue('--text').trim();
-  const isNeon = state.theme === 'neon';
-  const hasFocus = Boolean(state.focusedBotId);
-
-  const scaleX = el.canvas.width / arena.width;
-  const scaleY = el.canvas.height / arena.height;
-
-  ctx.save();
-  ctx.scale(scaleX, scaleY);
-
-  // 背景与参考网格
-  ctx.fillStyle = bgColor;
-  ctx.fillRect(0, 0, arena.width, arena.height);
-
-  ctx.strokeStyle = gridColor;
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  for (let x = arena.cellSize; x < arena.width; x += arena.cellSize) {
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, arena.height);
-  }
-  for (let y = arena.cellSize; y < arena.height; y += arena.cellSize) {
-    ctx.moveTo(0, y);
-    ctx.lineTo(arena.width, y);
-  }
-  ctx.stroke();
-
-  // 阵亡残骸焦痕（地面底图，不遮挡活体）
-  for (const w of state.wrecks) {
-    ctx.save();
-    ctx.translate(w.x, w.y);
-    ctx.fillStyle = isNeon ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.08)';
-    ctx.beginPath();
-    ctx.arc(0, 0, 12, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.strokeStyle = w.color;
-    ctx.globalAlpha = 0.38;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(-6, -6);
-    ctx.lineTo(6, 6);
-    ctx.moveTo(6, -6);
-    ctx.lineTo(-6, 6);
-    ctx.stroke();
-    ctx.restore();
-  }
-
   // 缩圈毒圈危险区渲染
   const shrinkActive = engine.options.enableShrink && engine.time >= GAME_CONSTANTS.SHRINK_START_TIME;
-  if (shrinkActive) {
+  field.draw(ctx, state, shrinkActive, frameDt);
+  if (shrinkActive && !gl) {
     ctx.save();
     ctx.fillStyle = 'rgba(239, 68, 68, 0.11)';
     ctx.beginPath();
@@ -723,235 +774,32 @@ function renderFrame() {
     ctx.restore();
   }
 
-  // 迷宫墙体
-  ctx.save();
-  ctx.strokeStyle = wallColor;
-  ctx.lineWidth = GAME_CONSTANTS.WALL_HALF_THICKNESS * 2;
-  ctx.lineCap = 'round';
-  if (isNeon) {
-    ctx.shadowColor = wallColor;
-    ctx.shadowBlur = 8;
-  }
-  ctx.beginPath();
-  for (const w of arena.walls) {
-    ctx.moveTo(w.x1, w.y1);
-    ctx.lineTo(w.x2, w.y2);
-  }
-  ctx.stroke();
+  field.units(ctx, state, getDisplayLabel);
   ctx.restore();
-
-  // 炮弹拖尾与弹体
-  for (const b of engine.bullets) {
-    const isFocusedBullet = hasFocus && b.ownerId === state.focusedBotId;
-    const isBounced = b.bounces >= 1;
-    const bulletAlpha = hasFocus && !isFocusedBullet ? 0.55 : 1;
-
-    if (b.trail && b.trail.length > 1) {
-      for (let i = 1; i < b.trail.length; i++) {
-        const segRatio = i / (b.trail.length - 1);
-        ctx.save();
-        ctx.strokeStyle = b.color || '#f59e0b';
-        ctx.lineWidth = (isBounced ? 3.0 : 2.2) * (0.4 + 0.6 * segRatio);
-        ctx.globalAlpha = segRatio * (isBounced ? 0.55 : 0.36) * bulletAlpha;
-        ctx.beginPath();
-        ctx.moveTo(b.trail[i - 1].x, b.trail[i - 1].y);
-        ctx.lineTo(b.trail[i].x, b.trail[i].y);
-        ctx.stroke();
-        ctx.restore();
-      }
-    }
-
-    ctx.save();
-    ctx.globalAlpha = bulletAlpha;
-    if (isBounced) {
-      ctx.strokeStyle = isNeon ? '#fde047' : '#f59e0b';
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.arc(b.x, b.y, GAME_CONSTANTS.BULLET_RADIUS + 2.8, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-
-    ctx.fillStyle = isNeon ? '#ffffff' : '#111827';
-    if (isNeon || isFocusedBullet) {
-      ctx.shadowColor = b.color || '#38bdf8';
-      ctx.shadowBlur = isFocusedBullet ? 14 : 9;
-    }
-    ctx.beginPath();
-    ctx.arc(b.x, b.y, GAME_CONSTANTS.BULLET_RADIUS, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.strokeStyle = b.color || '#f59e0b';
-    ctx.lineWidth = isFocusedBullet ? 2.6 : 2;
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  // 开火炮口闪光
-  for (const f of state.muzzleFlashes) {
-    ctx.save();
-    ctx.globalAlpha = f.life / f.maxLife;
-    ctx.strokeStyle = '#fbbf24';
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.arc(f.x, f.y, 7 + (1 - f.life / f.maxLife) * 6, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  // 坦克渲染
-  const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.009);
-  const introProgress = state.introRemaining > 0 ? 1 - state.introRemaining / state.introTotal : 0;
-
-  for (const tank of engine.tanks) {
-    if (!tank.alive) continue;
-    const isFocused = hasFocus && state.focusedBotId === tank.id;
-
-    ctx.save();
-    ctx.translate(tank.x, tank.y);
-    if (hasFocus && !isFocused) {
-      ctx.globalAlpha = 0.62;
-    }
-
-    // 开局出生提示波纹圈
-    if (state.introRemaining > 0) {
-      const ringR = GAME_CONSTANTS.TANK_RADIUS + 8 + ((introProgress * 2.2) % 1) * 18;
-      ctx.save();
-      ctx.strokeStyle = tank.color;
-      ctx.lineWidth = 2;
-      ctx.globalAlpha = 0.85 * (1 - ((introProgress * 2.2) % 1));
-      ctx.beginPath();
-      ctx.arc(0, 0, ringR, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    // 聚焦呼吸瞄准外圈
-    if (isFocused) {
-      ctx.save();
-      ctx.strokeStyle = tank.color;
-      ctx.lineWidth = 2.5;
-      ctx.setLineDash([5, 4]);
-      ctx.beginPath();
-      ctx.arc(0, 0, GAME_CONSTANTS.TANK_RADIUS + 8 + pulse * 3, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    // 圈外警告脉冲环
-    if (tank.outsideTimer > 0) {
-      ctx.save();
-      ctx.strokeStyle = '#ef4444';
-      ctx.lineWidth = 2.5;
-      ctx.globalAlpha = 0.7;
-      ctx.beginPath();
-      ctx.arc(0, 0, GAME_CONSTANTS.TANK_RADIUS + 5, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    ctx.save();
-    ctx.rotate(tank.angle);
-    if (isNeon || isFocused) {
-      ctx.shadowColor = tank.color;
-      ctx.shadowBlur = isFocused ? 16 : 12;
-    }
-
-    // 履带边条
-    ctx.fillStyle = isNeon ? '#0f172a' : '#1f2937';
-    ctx.fillRect(-13, -13, 26, 4);
-    ctx.fillRect(-13, 9, 26, 4);
-
-    // 车身矩形
-    ctx.fillStyle = tank.color;
-    ctx.strokeStyle = isNeon ? '#e2e8f0' : '#111827';
-    ctx.lineWidth = isFocused ? 2.2 : 1.6;
-    ctx.beginPath();
-    ctx.roundRect(-12, -10, 24, 20, 4);
-    ctx.fill();
-    ctx.stroke();
-
-    // 炮管
-    ctx.fillStyle = isNeon ? '#e2e8f0' : '#1e293b';
-    ctx.fillRect(0, -3, GAME_CONSTANTS.BARREL_LEN, 6);
-
-    // 炮塔圆盖
-    ctx.fillStyle = tank.color;
-    ctx.beginPath();
-    ctx.arc(0, 0, 7, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.restore();
-
-    // 智能铭牌（精简/全名/隐藏，防顶边裁切）
-    const labelText = getDisplayLabel(tank.name, state.labelMode, isFocused);
-    if (labelText) {
-      ctx.font = '600 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-      const textW = ctx.measureText(labelText).width;
-      const pillW = textW + 10;
-      const pillH = 16;
-      const placeBelow = tank.y < 40;
-      const pillY = placeBelow ? GAME_CONSTANTS.TANK_RADIUS + 6 : -GAME_CONSTANTS.TANK_RADIUS - 22;
-
-      ctx.fillStyle = isNeon ? 'rgba(15, 23, 42, 0.88)' : 'rgba(255, 255, 255, 0.92)';
-      ctx.strokeStyle = tank.color;
-      ctx.lineWidth = isFocused ? 1.8 : 1.2;
-      ctx.beginPath();
-      ctx.roundRect(-pillW / 2, pillY, pillW, pillH, 6);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.fillStyle = textColor;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(labelText, 0, pillY + pillH / 2 + 0.5);
-    }
-
-    ctx.restore();
-  }
-
-  // 粒子与爆炸冲击波
-  for (const p of state.particles) {
-    ctx.save();
-    ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
-    ctx.fillStyle = p.color;
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-
-  for (const s of state.shockwaves) {
-    ctx.save();
-    ctx.globalAlpha = Math.max(0, s.life / s.maxLife);
-    ctx.strokeStyle = s.color;
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  ctx.restore();
+  if (gl) ctx.flush();
 
   // 更新顶部战况条 HUD
   const aliveCount = engine.tanks.filter((t) => t.alive).length;
-  el.hudRound.textContent = `第 ${state.roundNumber} 局`;
-  el.hudTime.textContent = `${engine.time.toFixed(1)}s`;
-  el.hudAlive.textContent = `存活 ${aliveCount}/${engine.tanks.length}`;
+  setText(el.hudRound, `第 ${state.roundNumber} 局`);
+  setText(el.hudTime, `${engine.time.toFixed(1)}s`);
+  setText(el.hudAlive, `存活 ${aliveCount}/${engine.tanks.length}`);
   if (!engine.options.enableShrink) {
-    el.hudShrink.textContent = '缩圈关闭';
+    setText(el.hudShrink, '缩圈关闭');
   } else if (shrinkActive) {
-    el.hudShrink.textContent = '⚠️ 毒圈收缩中';
+    setText(el.hudShrink, '⚠️ 毒圈收缩中');
   } else {
     const remain = Math.max(0, GAME_CONSTANTS.SHRINK_START_TIME - engine.time);
-    el.hudShrink.textContent = `${remain.toFixed(0)}s 后缩圈`;
+    setText(el.hudShrink, `${remain.toFixed(0)}s 后缩圈`);
   }
 }
 
+// Round elapsed playback time to the nearest tick. Keep the signed remainder
+// so small 60 Hz timing fluctuations don't cause skipped or doubled ticks.
+const MAX_FRAME_DT = 0.05;
+const MAX_TICKS_PER_FRAME = 12;
 function gameLoop(ts) {
   if (!state.lastFrameTs) state.lastFrameTs = ts;
-  const frameDt = Math.min(0.05, (ts - state.lastFrameTs) / 1000);
+  const frameDt = Math.max(0, Math.min(MAX_FRAME_DT, (ts - state.lastFrameTs) / 1000));
   state.lastFrameTs = ts;
 
   if (state.engine && state.running && !state.engine.finished) {
@@ -962,24 +810,31 @@ function gameLoop(ts) {
       }
       if (state.introRemaining === 0) {
         el.introOverlay.classList.add('hidden');
+        state.accumulator = 0;
       }
     } else {
-      state.accumulator += frameDt * state.speed;
-      const fixedDt = GAME_CONSTANTS.DT;
-      let steps = 0;
-      while (state.accumulator >= fixedDt && steps < 12 && !state.engine.finished) {
-        const events = state.engine.step();
-        handleEvents(events);
-        updateEffects(fixedDt);
-        state.accumulator -= fixedDt;
-        steps += 1;
+      state.accumulator = Math.min(
+        state.accumulator + frameDt * state.speed,
+        GAME_CONSTANTS.DT * MAX_TICKS_PER_FRAME
+      );
+      let ticks = 0;
+      while (state.accumulator >= GAME_CONSTANTS.DT / 2 && ticks < MAX_TICKS_PER_FRAME && !state.engine.finished) {
+        if (workerActive && !queueLength()) {
+          state.accumulator = Math.min(state.accumulator, GAME_CONSTANTS.DT);
+          break;
+        }
+        state.accumulator -= GAME_CONSTANTS.DT;
+        ticks++;
+        handleEvents(advanceMatch());
+        field.tracks.sample(state.engine);
+        updateEffects(state, GAME_CONSTANTS.DT);
       }
     }
   } else if (state.particles.length > 0 || state.shockwaves.length > 0 || state.muzzleFlashes.length > 0) {
-    updateEffects(frameDt);
+    updateEffects(state, frameDt || GAME_CONSTANTS.DT);
   }
 
-  renderFrame();
+  renderFrame(frameDt || GAME_CONSTANTS.DT);
   requestAnimationFrame(gameLoop);
 }
 
@@ -1034,6 +889,7 @@ function setSpeed(speedVal) {
 
 function toggleZenMode(forceVal = null) {
   state.zenMode = forceVal !== null ? forceVal : !state.zenMode;
+  document.body.classList.remove('panel-open');
   document.body.classList.toggle('zen-mode', state.zenMode);
   el.btnZenMode.classList.toggle('is-active', state.zenMode);
   el.btnZenMode.textContent = state.zenMode ? '退出大屏' : '纯净大屏';
@@ -1046,10 +902,21 @@ function togglePlayPause() {
     return;
   }
   state.running = !state.running;
+  state.accumulator = 0;
   updatePlayButton();
 }
 
 function bindEvents() {
+  document.querySelector('#panel').onclick = () => document.body.classList.toggle('panel-open');
+  document.querySelector('#view').onclick = () => { field.overview = !field.overview; };
+  document.querySelector('#radar').onclick = e => {
+    const {width,height} = state.engine.arena;
+    const x = width * e.offsetX / e.target.clientWidth;
+    const y = height * e.offsetY / e.target.clientHeight;
+    const dist = t => Math.hypot(t.x-x,t.y-y);
+    const nearest = state.engine.tanks.filter(t=>t.alive).sort((a,b)=>dist(a)-dist(b))[0];
+    if (nearest) setFocus(nearest.id);
+  };
   window.addEventListener('resize', resizeCanvas);
 
   el.btnPlayPause.addEventListener('click', togglePlayPause);
@@ -1094,13 +961,14 @@ function bindEvents() {
   el.btnTheme.addEventListener('click', () => {
     state.theme = state.theme === 'classic' ? 'neon' : 'classic';
     document.documentElement.setAttribute('data-theme', state.theme);
-    el.btnTheme.textContent = state.theme === 'classic' ? '暗黑霓虹' : '白底极简';
+    el.btnTheme.textContent = state.theme === 'classic' ? '夜战模式' : '日间模式';
     renderFrame();
   });
 
   el.btnSound.addEventListener('click', () => {
     sfx.enabled = !sfx.enabled;
-    el.btnSound.textContent = `音效：${sfx.enabled ? '开' : '关'}`;
+    syncMusic();
+    el.btnSound.textContent = `声音：${sfx.enabled ? '开' : '关'}`;
   });
 
   el.btnClearFocus.addEventListener('click', () => setFocus(null));
@@ -1109,8 +977,10 @@ function bindEvents() {
     if (!state.engine) return;
     const rect = el.canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
-    const ax = ((e.clientX - rect.left) / rect.width) * state.engine.arena.width;
-    const ay = ((e.clientY - rect.top) / rect.height) * state.engine.arena.height;
+    const rx = el.canvas.width / rect.width;
+    const ry = el.canvas.height / rect.height;
+    const ax = field.x + (e.clientX - rect.left - rect.width/2) * rx / field.scale;
+    const ay = field.y + (e.clientY - rect.top - rect.height/2) * ry / field.sy;
 
     let closest = null;
     let bestDist = GAME_CONSTANTS.TANK_RADIUS + 14;
@@ -1237,6 +1107,8 @@ function bindEvents() {
     } else if (e.code === 'Escape') {
       if (!el.promptModal.classList.contains('hidden')) {
         el.promptModal.classList.add('hidden');
+      } else if (document.body.classList.contains('panel-open')) {
+        document.body.classList.remove('panel-open');
       } else if (state.focusedBotId) {
         setFocus(null);
       } else if (state.zenMode) {
@@ -1248,7 +1120,7 @@ function bindEvents() {
 
 async function init() {
   bindEvents();
-  await loadBots(false);
+  await Promise.all([loadBots(false), field.load()]);
   startNewMatch(false);
   requestAnimationFrame(gameLoop);
 }
